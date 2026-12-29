@@ -1,125 +1,121 @@
 # MKV Prep
 
-Aplicación nativa de escritorio para preparar películas MKV en Windows. El nombre es provisional. La edición de pistas, la creación de audio compatible y la verificación forman parte del mismo trabajo.
+MKV Prep is a Windows desktop app for preparing Matroska files. Pick the tracks you want, bring in subtitles or audio from other files, create a compatibility track if needed, then write a new MKV. Remuxing copies the selected encoded tracks. Audio encoding runs only for tracks you choose to generate, and source files are opened read-only.
 
-La interfaz en inglés utiliza un tema oscuro predeterminado, aplicado también a los editores de audio, perfiles y previsualización.
+## Get started on Windows
 
-## Ejecutar en Windows
+1. Install the .NET Desktop Runtime 10 for Windows x64, MKVToolNix, and FFmpeg with FFprobe. [Get .NET](https://dotnet.microsoft.com/download/dotnet/10.0) · [Get MKVToolNix](https://mkvtoolnix.download/downloads.html#windows) · [Get FFmpeg](https://ffmpeg.org/download.html)
+2. Build the app using the instructions under [Build and test](#build-and-test). Open `artifacts/MkvPrep-win-x64/MkvPrep.exe` and keep the files in that folder together.
+3. Open **Tools** if the app needs help finding `ffmpeg.exe`, `ffprobe.exe`, `mkvmerge.exe`, or `mkvextract.exe`. MKV Prep looks on `PATH` and in common Windows locations.
 
-Abrí `artifacts/MkvPrep-win-x64/MkvPrep.exe` si ya se publicó el proyecto. El ejecutable y sus archivos acompañantes deben quedar juntos. La publicación requiere .NET Desktop Runtime 10 para Windows x64 y las herramientas externas indicadas abajo.
+Install VLC for Windows x64 to enable playback preview. MKV Prep detects it in standard locations. For a portable installation, set `MKVPREP_VLC_DIR` to the folder containing `libvlc.dll`, `libvlccore.dll`, and `plugins`. [Get VLC](https://www.videolan.org/vlc/)
 
-### Dependencias
+For richer technical reports, install the MediaInfo **CLI** and make `MediaInfo.exe` available on `PATH` or in `tools/MediaInfo` beside the app. The built-in reports use MKVToolNix and FFprobe data when the CLI is unavailable. [Get MediaInfo](https://mediaarea.net/en/MediaInfo/Download/Windows)
 
-| Dependencia | Versión en el equipo de desarrollo | Uso |
-|---|---|---|
-| .NET SDK | 10.0.405 | Compilación |
-| .NET Desktop Runtime | 10.0.x, Windows x64 | WPF |
-| MKVToolNix | 104.0 x64 | Identificación, mux y extracción de metadatos |
-| FFmpeg y FFprobe | 7.1.1 | Audio derivado, inspección y validación |
-| VLC | 3.0.24 x64 | Previsualización local |
-| LibVLCSharp.WPF | 3.10.2 | Integración del reproductor (NuGet) |
+## Prepare an MKV
 
-Los ejecutables se detectan en `PATH` y ubicaciones conocidas de Windows. Desde **Tools…** se pueden indicar las rutas exactas. El reproductor busca VLC instalado y admite la variable `MKVPREP_VLC_DIR` que apunta a su carpeta con `libvlc.dll`, `libvlccore.dll` y `plugins`. La edición y el procesamiento funcionan aunque VLC no esté instalado.
+1. Use **Open MKV…** or drop an MKV or WebM onto the window. Each project tab has its own track list and produces one MKV. Use **+** to open another project and the tab's **×** to close it.
+2. In **Tracks**, check the tracks to keep and clear the ones to skip. Use **Import tracks…** to bring in media from other files, **Generate audio…** to add a compatibility track, or **Preview…** to check playback and subtitle timing.
+3. In **Output**, set the destination and verification mode. The default filename ends in `- prepared.mkv`. You can write to the source folder with a different filename. MKV Prep rejects existing destinations, including the source file.
+4. Click **Start multiplexing**, review the track order, estimated disk use, and warnings, then choose **Confirm plan**. If a job is running, the button becomes **Add to queue**.
 
-Para preparar el equipo en otra PC:
+### Projects and source files
 
-1. Instalar [.NET Desktop Runtime 10](https://dotnet.microsoft.com/download/dotnet/10.0), x64.
-2. Instalar [MKVToolNix](https://mkvtoolnix.download/downloads.html#windows), [FFmpeg](https://ffmpeg.org/download.html) con FFprobe y, para la previsualización, [VLC](https://www.videolan.org/vlc/), x64.
-3. Abrir la aplicación y revisar las cuatro rutas en **Tools…** si la detección automática no las encuentra.
+Dropping one MKV or WebM onto an empty project opens it immediately. When the **Add media files** dialog appears, you can add the files to the current project, put them together in a new project, or open separate projects. Each new project starts with an MKV or WebM. Use **Import tracks…** after opening a project to add other media, including MP4, raw audio, or subtitle files supported by MKVToolNix. Common subtitle formats include SRT, ASS, SSA, and PGS.
 
-La aplicación procesa archivos locales y no requiere conexión para ejecutar un trabajo. Los perfiles, las rutas configuradas y los resultados de trabajos se guardan en `%LOCALAPPDATA%\MkvPrep`. La cola pendiente se mantiene en memoria durante la sesión.
+The **Files** tab lists inputs with their filename, extension, folder, duration, bitrate, size, and track counts. The base MKV or WebM supplies the project's chapters, attachments, and tags. Other files contribute the tracks you include.
 
-## Compilar, publicar y probar
+### Tracks and technical information
 
-Instalá el SDK .NET 10 x64 si todavía no está presente. Durante el desarrollo se instaló el SDK oficial sin administrador bajo `%LOCALAPPDATA%\MkvPrepDev\dotnet`. No es necesario modificar el `PATH` para usar el script del proyecto.
+- The checkbox in the header includes or excludes all tracks. It shows a dash when only some are included.
+- Track IDs are unique within the project. **Origin** shows the source filename or **Generated**. Selecting a generated track shows the ID of the audio it came from.
+- Tracks are grouped by type in video, audio, and subtitle order. Use the arrow buttons to reorder tracks within a group. Drag column dividers to resize them.
+- Click a track's language to search for a language and region. Existing BCP 47 tags such as `es-419` are preserved unless you edit them. You can also edit the name, **Default** and **Forced** flags, and **Delay (ms)**. Positive delays move playback later. **Restore** resets the selected track to its initial settings.
+- Use **Keep chapters**, **Keep attachments**, and **Keep tags** to choose what to carry over from the base file. PGS subtitles remain image-based. Timing adjustments are fixed offsets.
+- Click the information icon at the end of a track or file row to open its technical report. The search box at the top filters both field names and values. Track bitrate and size are shown when the inspection data supports them. Generated track sizes are estimates before encoding.
+
+### Preview and device profiles
+
+**Preview…** plays the included, playable video, audio, and subtitle tracks, including supported imports. A generated track becomes available to preview once it exists as a file and you open or import it. To adjust subtitle timing, select a subtitle track, enter a delay in milliseconds or use the 100 ms buttons, then click **Apply** to save the changes to the output plan. Closing the window discards edits you have not applied.
+
+Use **Profiles…** to save a device's supported video and audio codecs, subtitle formats, languages, and HDR capabilities. Leave fields unknown if you are unsure. Select a profile near the project header to see the compatibility summary and the **Profile compatible** indicators on each track. A profile can also set defaults for generated audio. HDR settings affect compatibility reporting. Retained video is copied as encoded, including the Dolby Vision data carried in its video bitstream.
+
+## Generate audio
+
+Select a source audio track in **Tracks** and choose **Generate audio…**. Pick an output codec, channel configuration, and bitrate, then click **Apply**. Use **Edit audio…** to revise a generated track. You can add multiple versions from the same source and keep the source track alongside them.
+
+Standard options include AC3, E-AC3, AAC, Opus, MP3, and lossless FLAC, depending on the available encoders. The dialog offers supported bitrates for the selected channel layout and sample rate. **Recommended** is a starting point based on the source and output settings. FLAC chooses its bitrate automatically. A downmix requires confirmation, and the dialog shows any resampling. Standard encoders turn Atmos sources into channel-based audio. Use **E-AC3 Atmos** for an object-based conversion.
+
+### E-AC3 Atmos
+
+1. Select a **48 kHz TrueHD Atmos** track and open **Generate audio…**.
+2. Choose **E-AC3 Atmos** under **Output codec**.
+3. Choose an available **Encoder** using the setup below. Pick a bitrate, then click **Apply**.
+
+| Encoder | Setup | Bitrates |
+| --- | --- | --- |
+| Dolby Encoding Engine (DEE) | Install DEE, place `oadec.exe` in the experimental tools folder, and select `dee.exe` under **Tools → Dolby Encoding Engine (optional)**. MKV Prep uses the installation's `xml_templates/encode_to_atmos_ddp/atmos_mezz_encode_to_atmos_ddp_ec3.xml` template. | 384, 448, 576, 640, 768, or 1024 kbps. **768 kbps** is recommended. |
+| JOCForge | Install `oadec.exe` and `jocforge.exe` in the experimental tools folder. This option is marked **Experimental**. | 1024 kbps. |
+
+With DEE, MKV Prep uses oadec to write a temporary Dolby Atmos Master Format (DAMF) master and passes its `.atmos` file straight to DEE. DEE handles its own license checks when it runs. If an encoder is unavailable, the audio dialog shows what is missing. [Dolby Encoding Engine](https://professional.dolby.com/product/media-processing-and-delivery/dee--dolby-encoding-engine/) · [Atmos tool setup](tools/experimental-joc/THIRD-PARTY.txt)
+
+JOCForge uses a temporary Audio Definition Model (ADM) master and produces a 5.1 carrier with Joint Object Coding (JOC) spatial data. It reports separate progress for loudness measurement and encoding. Recognition of the Atmos objects depends on the playback device, which may play the 5.1 audio alone.
+
+MKV Prep checks the encoded JOC frames, object metadata, and timing before multiplexing, even when final MKV verification is off. Source timing discontinuities can stop the conversion. Uncompressed masters for full-length films can use tens of gigabytes of temporary space on the output volume. Keep the TrueHD source track included if you want both versions.
+
+### Experimental E-AC3 7.1
+
+For a source with eight channels in the standard 7.1 layout, choose **E-AC3** and preserve the source channels and layout. With the optional md71 encoder installed, this enables experimental 7.1 output at 48 kHz and 640, 768, 1024, or 1536 kbps. This is channel-based 7.1 audio. Check playback and channel mapping on your device. [7.1 tool setup](tools/experimental-eac3/THIRD-PARTY.txt)
+
+### Export an Atmos master
+
+Select a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**, and pick a parent folder. With oadec installed, MKV Prep creates a new folder containing the `.atmos`, `.atmos.metadata`, and `.atmos.audio` files. Keep the three files together and open the `.atmos` file in a DAMF-capable encoder. Use **Import tracks…** to bring the encoded audio back into your project. The exported master starts at zero. Check sync and set **Delay (ms)** if the source track had an offset or the encoder introduced a delay. [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder)
+
+## Verification, progress, and the job queue
+
+| Mode | What MKV Prep checks |
+| --- | --- |
+| **Full (packet integrity)** | The default. After muxing, MKV Prep compares the retained tracks' compressed packets, order, timing, and available metadata. It also checks the expected chapters and attachments. This rereads the inputs and output, so it can take a while on large files. A direct copy uses a whole-file SHA-256 comparison. |
+| **Quick (metadata only)** | Checks structure, expected tracks, codecs, and metadata after muxing. A direct copy gets a file-size check. |
+| **None (skip verification)** | Publishes the result after a successful mux or copy. |
+
+Use **Output → Verification** to set the mode for the next job. During a running job, the **Verifying** stage menu lets you switch modes while verification is still pending. Full can be unavailable if disk space is insufficient or a track cannot be matched reliably. The progress bar tracks the active stage, and the Windows taskbar shows progress too. The remaining time, when available, is for that stage.
+
+**Job queue** shows jobs from every project. Jobs run one at a time using the track plan captured at confirmation. Use **Review plan** to inspect a job, **Remove pending** to take an unstarted job out of the queue, and **Retry** followed by **Run pending** to rerun a failed or canceled job. **Cancel task** cancels the selected running job. You can also use **Cancel job** in the main window.
+
+If a mux completes but verification finds a discrepancy, MKV Prep keeps the result with an `(unverified)` suffix. **View log** shows the details. A packet number in a verification error identifies a packet's position within a compressed track. The app stages output and temporary audio next to the destination, cleans up incomplete output after failures or cancellation, and reports the staging path if a completed file cannot be moved into place.
+
+Processing runs locally. Tool paths, device profiles, and job logs live under `%LOCALAPPDATA%\MkvPrep`. Pending jobs are kept for the current session. Job logs can include input and output paths.
+
+## Build and test
+
+Install the .NET 10 SDK for Windows x64. The build script uses `%LOCALAPPDATA%\MkvPrepDev\dotnet` if present or looks for `dotnet` on `PATH`. [Get the .NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+
+Run this command from the repository root in PowerShell.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test -Publish
+.\build.ps1 -Test -Publish
 ```
 
-Esto compila la solución, ejecuta las pruebas sintéticas y publica la versión Windows x64 en `artifacts/MkvPrep-win-x64`. Para compilar solamente, omití los parámetros. También se puede ejecutar `dotnet build MkvPrep.sln` desde una terminal que tenga un SDK adecuado.
+`-Test` runs the integration suite with small, locally generated fixtures. `-Publish` produces the Windows x64 app under `artifacts/MkvPrep-win-x64`. Omit both switches for a build only. You can also run `dotnet build MkvPrep.sln`.
 
-Para habilitar E-AC3 7.1 experimental o E-AC3 Atmos, obtené o compilá las herramientas externas siguiendo `tools/experimental-eac3/THIRD-PARTY.txt` y `tools/experimental-joc/THIRD-PARTY.txt`. Colocá los ejecutables en sus carpetas correspondientes antes de publicar con el script. Los avisos y licencias de terceros están en `licenses/` y `tools/`.
+The repository contains the app source and tool setup instructions. For optional audio workflows, obtain the tools and put them under `tools/experimental-eac3` or `tools/experimental-joc` in the checkout. The publish script copies the tools present there alongside the app. [7.1 tool setup](tools/experimental-eac3/THIRD-PARTY.txt) · [Atmos tool setup](tools/experimental-joc/THIRD-PARTY.txt)
 
-La prueba independiente del reproductor requiere VLC x64 y una sesión de escritorio Windows:
+The playback test needs VLC x64 and an interactive Windows desktop.
 
 ```powershell
 dotnet run --project tests/MkvPrep.PreviewTests
 ```
 
-## Flujo de uso
+| Path | Responsibility |
+| --- | --- |
+| `src/MkvPrep.Core` | Inspects files, builds and validates track plans, generates audio, runs mkvmerge, and verifies output. Maps MKVToolNix tracks to FFprobe streams using the available metadata. An ambiguous mapping stays unresolved. |
+| `src/MkvPrep.App` | WPF interface, device profiles, job queue, and LibVLCSharp preview. |
+| `tests/MkvPrep.Tests` | Synthetic integration tests for track selection, encoding, attachments, timing, verification, and cancellation. |
+| `tests/MkvPrep.PreviewTests` | Desktop playback test for track selection, seeking, and applying subtitle delays. |
 
-1. Abrí o arrastrá un MKV y esperá la identificación de pistas. Podés mantener diferentes proyectos abiertos en pestañas, añadir archivos al proyecto actual o crear proyectos nuevos con `+`. La pestaña **Tracks** representa el plan editable de salida.
-2. Identificá las pistas por los IDs del proyecto y los distintivos de color de video, audio, subtítulos y origen. La columna **Codec** muestra el identificador habitual y la descripción que proporciona MKVToolNix, además de un símbolo de la familia de audio cuando está disponible. Las variantes Atmos y DTS:X se indican cuando las herramientas las detectan. Los IDs siguen siendo únicos aunque haya múltiples archivos fuente; las pistas generadas indican su ID de origen. Incluí o excluí pistas con un clic. Para cambiar el idioma, pulsá su código en la tabla y buscá el idioma y la región (por ejemplo `es-AR`, `es-419` o `zh-Hant-TW`). La etiqueta BCP 47 completa queda visible y se conserva al remultiplexar si la dejás intacta. También podés cambiar nombre, flags, orden o desfase.
-3. Para generar audio compatible, seleccioná una pista de audio fuente y usá **Generate audio…**. El valor inicial es E-AC3 a 640 kbps con los canales de la fuente. Los encoders disponibles pueden incluir AC3, E-AC3, AAC, Opus, MP3 y FLAC; la lista de bitrate ofrece opciones comprobadas con FFmpeg para el codec, el layout, los canales y la frecuencia de muestreo seleccionados. FLAC usa bitrate automático. Podés crear varias derivadas. La aplicación mantiene la pista fuente incluida hasta que la excluyas explícitamente.
-4. Importá pistas externas de audio, video o subtítulos compatibles con MKVToolNix. Ajustá el idioma y el nombre. El desfase está expresado en milisegundos y los valores positivos retrasan la aparición de los subtítulos.
-5. Usá **Preview…** para reproducir las pistas fuente incluidas en el plan y probar ajustes de sincronía. Las derivadas pendientes de generación no figuran entre los audios reproducibles. Los selectores distinguen los archivos externos. **Apply** se habilita cuando hay cambios de desfase pendientes; cerrar la ventana descarta los que no hayas aplicado.
-6. Si querés evaluar compatibilidad, creá un perfil propio desde **Profiles…** y seleccionalo. Las capacidades se pueden dejar sin especificar. Los indicadores evalúan las reglas del perfil y pueden mostrar estado desconocido.
-7. Revisá en **Tracks** los capítulos, adjuntos y etiquetas que se conservarán. En **Output**, elegí la ruta, el nombre y la verificación. El botón de la esquina inferior derecha permanece disponible desde cualquier pestaña: **Start multiplexing** inicia el trabajo; mientras otro se ejecuta, **Add to queue** permite preparar el siguiente. La cola global **Job queue** está accesible desde la cabecera.
-8. Elegí la comprobación completa (predeterminada), rápida o ninguna. La rápida verifica estructura y metadatos y omite la lectura de todos los paquetes comprimidos. Podés cambiar el modo del trabajo activo desde la etapa **Verifying** mientras esté pendiente. El resultado indica la comprobación realizada o si se omitió.
+## Third-party tools and notices
 
-### E-AC3 7.1 experimental
+The app uses MKVToolNix for muxing, FFmpeg and FFprobe for audio and inspection, and VLC through LibVLCSharp for preview. See the included notices for library and artwork credits and the optional encoder directories for their upstream sources and terms. [Third-party notices](licenses/THIRD-PARTY-NOTICES.txt)
 
-Al conservar los ocho canales de una fuente con layout 7.1 estándar y elegir E-AC3, se ofrece un codificador experimental basado en [md71](https://github.com/HG3112/md71), con salida a 48 kHz y bitrates totales comprobados de 640, 768, 1024 y 1536 kbps. El resto de las configuraciones conserva el codificador habitual. Se muestra una advertencia en el diálogo de audio y al confirmar el trabajo. La pista generada no contiene objetos Atmos.
-
-Se verificaron el encabezado de las tramas, el bitrate combinado, la correspondencia de los ocho canales con tonos individuales y los timestamps antes de multiplexar, además de verificar por completo un MKV sintético resultante. Se probó también una muestra TrueHD 7.1 de las pruebas de FFmpeg. La compatibilidad con receptores y televisores físicos todavía requiere comprobación.
-
-### E-AC3 Atmos
-
-Si tenés una instalación de [Dolby Encoding Engine](https://professional.dolby.com/product/media-processing-and-delivery/dee--dolby-encoding-engine/) con licencia válida, apuntá a su `dee.exe` desde **Tools → Dolby Encoding Engine (optional)**. MKV Prep usa la plantilla `xml_templates/encode_to_atmos_ddp/atmos_mezz_encode_to_atmos_ddp_ec3.xml` de esa instalación. Seleccioná una pista TrueHD Atmos de 48 kHz, abrí **Generate audio…** y elegí **E-AC3 Atmos** en **Output codec**. Después elegí **Dolby Encoding Engine** en **Encoder**. Cuando DEE está deshabilitado, el diálogo indica qué falta. Podés elegir entre 384, 448, 576, 640, 768 y 1024 kbps. La app recomienda 768 kbps. MKV Prep usa oadec para exportar un máster DAMF temporal y le pasa el `.atmos` directamente a DEE, que valida su propia licencia al ejecutar el trabajo.
-
-**JOCForge** sigue disponible en **Encoder** con la etiqueta **Experimental** cuando están instaladas sus herramientas. Genera una base 5.1 a 1024 kbps más la información espacial JOC. [oadec](https://github.com/blast1see/oadec) exporta la escena a ADM y [JOCForge](https://github.com/chyinan/JOCForge) la codifica. La reproducción de los objetos de esa pista depende del equipo.
-
-MKV Prep comprueba las tramas JOC, los metadatos de objetos y la sincronización antes de multiplexar, incluso si se omite la verificación del MKV final. La conversión falla si la pista de origen tiene discontinuidades que el codificador no puede reproducir. El máster ADM temporal puede ocupar decenas de GB en una película. La pista TrueHD sigue incluida en el plan por defecto. Los ejecutables, los avisos de licencia y el código fuente de oadec acompañan la publicación en `tools/experimental-joc`.
-
-El análisis de sonoridad y la codificación muestran avance medido por separado. La codificación muestra el audio procesado a partir de los cuadros que confirmó JOCForge. La versión incluida mantiene un registro incremental de los cuadros validados para evitar releer todo el historial con cada cuadro nuevo. También agrupa las escrituras mediante la caché del sistema. Al terminar, verifica el historial y el archivo completo y sincroniza su escritura antes de exponerlo. Los temporales se crean junto al destino elegido.
-
-### Exportar un máster Atmos
-
-Algunos televisores y barras pueden reproducir solo el audio 5.1 de una pista creada con JOCForge aunque sus datos JOC pasen la verificación por software. Si necesitás probar un codificador autorizado, seleccioná una pista fuente TrueHD Atmos de 48 kHz y usá **Export Atmos master…**. MKV Prep exporta un conjunto DAMF en una carpeta nueva. Conservá juntos los archivos `.atmos`, `.atmos.metadata` y `.atmos.audio`.
-
-Abrí el archivo `.atmos` en un codificador que admita DAMF, como [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder), y elegí Dolby Digital Plus con Atmos. Después usá **Import tracks…** para agregar el `.ec3` o el archivo de audio compatible generado. El máster arranca en cero. Si la pista de origen tenía un desfase o el codificador añadió retardo, revisá la sincronización y aplicá el ajuste en **Delay (ms)**. La exportación requiere oadec y espacio para el audio descomprimido.
-
-## Arquitectura y conservación
-
-- `src/MkvPrep.Core` contiene el modelo del origen, el plan editable, la inspección, los perfiles, el procesamiento y la validación. Los identificadores MKVToolNix y FFprobe se correlacionan mediante metadatos y evidencia de codec; una identidad ambigua se deja sin resolver.
-- `src/MkvPrep.App` contiene la interfaz WPF, la cola secuencial, edición de pistas, preferencias y la ventana LibVLCSharp.
-- `tests/MkvPrep.Tests` contiene pruebas reproducibles con archivos sintéticos de pocos segundos generados de forma local.
-- `tests/MkvPrep.PreviewTests` contiene la prueba WPF con LibVLC real, SRT de prueba y búsqueda de posición.
-
-## Resultados de pruebas en el equipo
-
-La solución se compiló con .NET 10 en Windows x64 sin advertencias ni errores, en Debug y Release. La ventana principal abrió un MKV sintético por ruta Unicode y presentó cinco pistas, el capítulo y adjunto en el árbol de accesibilidad de Windows. La versión publicada también abrió el archivo, mostró y confirmó el resumen desde la interfaz, ejecutó la copia directa y produjo un resultado idéntico según SHA-256.
-
-La suite de integración superó la inspección y correlación de IDs (incluidos casos ambiguos), SRT Unicode y codificaciones heredadas, perfil A–D y persistencia, selección de audio diferente del primero, FLAC 5.1 a E-AC3 640 kbps y FLAC estéreo a AC3, descarte de SDH, subtítulos externos con desfases de +200 y −200 ms, capítulo conservado, adjunto conservado y omitido, duplicado íntegro, remux de SRT en video sin audio, validación de paquetes y metadatos, restricciones de 7.1, destino existente, espacio insuficiente simulado, cancelación y fallo de proceso. Se comprobó el SHA-256 del archivo fuente antes y después de los trabajos.
-
-Las pruebas de previsualización reprodujeron un MKV sintético, seleccionaron una segunda pista de audio, cargaron dos SRT alternativamente, ajustaron y guardaron desfases de +350 y −200 ms, pausaron, buscaron otra posición y cerraron el reproductor. VLC activó decodificación por hardware D3D11VA y emitió advertencias de salida de audio y de asignación de imagen; la audición y fidelidad visual quedan por comprobar.
-
-FFmpeg se usa para codificar exclusivamente la pista derivada seleccionada. Un MKA pequeño por pista de audio y copias temporales Unicode de SRT alimentan una única multiplexación final con mkvmerge. Para un plan sin modificaciones se admite una copia directa verificada.
-
-La aplicación usa argumentos de proceso estructurados, evita sobrescribir rutas existentes, mantiene los archivos de entrada abiertos en modo de lectura, verifica espacio estimado y genera una salida provisional en el volumen destino. La publicación con el nombre final ocurre después de la comprobación seleccionada. Si mkvmerge termina y la comprobación posterior encuentra una discrepancia, el resultado queda disponible con el sufijo `(unverified)` para su revisión. Si el multiplexado falla o se cancela, se limpian los archivos temporales del trabajo y el origen se conserva.
-
-En remux se verifican los codecs, metadatos de pista y extradata expuestos por FFprobe y MKVToolNix, así como hashes SHA-256 de paquetes comprimidos, cantidad, flags y timestamps, con tolerancias basadas en la escala temporal de cada pista. Se revisan los capítulos y adjuntos conservados. La comparación se hace por pista con lectura secuencial y registros binarios temporales pequeños en relación con el tamaño de una película. El hash de archivo completo se utiliza solamente en copia directa, donde se espera una copia byte a byte.
-
-La etapa de validación completa relee los paquetes de referencia y los del resultado. En un remux muy grande, esta lectura puede sumar un tiempo significativo al multiplexado. Un número de paquete en un error identifica su posición dentro de una pista comprimida, no un offset de archivo ni un cuadro de video necesariamente. La validación rápida evita esta lectura completa y presenta un estado de comprobación rápida, diferenciado del resultado verificado por integridad. Si una verificación completa detecta una discrepancia, el archivo multiplexado queda disponible con un nombre inequívoco y el registro explica el resultado.
-
-### Límites conocidos
-
-- Los elementos de Matroska o los códecs que las herramientas no permiten identificar de manera fiable pueden generar un estado fallido o impedir la validación. No se recodifica el video para resolver estos casos.
-- HDR10, HDR10+, Dolby Vision, DTS-HD y Atmos requieren pruebas con muestras autorizadas y específicas de cada formato. La detección de metadatos disponibles no equivale a haber verificado todos esos formatos de extremo a extremo.
-- Las pistas derivadas AC3, E-AC3, AAC, Opus y MP3 usan compresión con pérdida, y FLAC usa compresión sin pérdida del audio PCM entregado al encoder. Se conservan los canales cuando el encoder lo permite. Si se solicita un número menor, el usuario debe elegirlo expresamente. Una conversión necesaria de frecuencia de muestreo se muestra en el diálogo.
-- Los subtítulos PGS se conservan como gráficos; no hay OCR. El desfase constante está implementado. La corrección lineal de drift queda para una mejora posterior.
-- Los IDs internos del reproductor y de MKVToolNix tienen espacios distintos. La previsualización utiliza las pistas fuente identificadas e incluidas en el plan y las pistas externas reproducibles. Las pistas que se van a generar se excluyen de la previsualización hasta que existan en un archivo.
-- No se han probado películas reales de 20–100 GB. Las pruebas se limitan a los archivos sintéticos generados por el proyecto y no incluyen material audiovisual de terceros.
-- Los archivos generados durante pruebas de diagnóstico del motor se encuentran en `artifacts/pipeline-fixture`; no son parte de la distribución de la aplicación. La suite principal conserva sus carpetas de fixtures en `%TEMP%` para facilitar la inspección de fallos.
-
-## Fuentes y licencias
-
-El código de la aplicación usa las interfaces documentadas de las herramientas. Esta publicación local requiere los ejecutables habituales de MKVToolNix, FFmpeg, FFprobe y las bibliotecas nativas de VLC instalados desde fuentes confiables y sujetos a sus respectivas licencias. Para generar E-AC3 7.1 incluye únicamente el ejecutable experimental `ffmpeg_eac371.exe` de md71, con su fuente y licencia LGPL 2.1 en `tools/experimental-eac3`. Consulta los avisos de [MKVToolNix](https://mkvtoolnix.download/source.html), [FFmpeg](https://ffmpeg.org/legal.html) y [VLC](https://www.videolan.org/legal.html) antes de redistribuirlos. El paquete administrado LibVLCSharp.WPF está disponible bajo LGPL; se distribuye separadamente y sus avisos acompañan la publicación.
-
-Referencias de implementación:
-
-- [mkvmerge](https://mkvtoolnix.download/doc/mkvmerge.html) y [mkvextract](https://mkvtoolnix.download/doc/mkvextract.html).
-- [FFmpeg](https://ffmpeg.org/ffmpeg.html), [FFprobe](https://ffmpeg.org/ffprobe.html) y [formatos](https://ffmpeg.org/ffmpeg-formats.html).
-- [LibVLCSharp](https://docs.videolan.me/libvlcsharp/docs/getting_started.html) y [MediaPlayer](https://docs.videolan.me/libvlcsharp/api/LibVLCSharp.Shared.MediaPlayer.html).
-- [Instalación del SDK de .NET](https://learn.microsoft.com/dotnet/core/tools/dotnet-install-script).
+Tool references are available for [mkvmerge](https://mkvtoolnix.download/doc/mkvmerge.html), [FFmpeg and FFprobe](https://ffmpeg.org/documentation.html), and [LibVLCSharp](https://docs.videolan.me/libvlcsharp/docs/getting_started.html).
