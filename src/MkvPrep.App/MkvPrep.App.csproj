@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MkvPrep</AssemblyName>
+    <ApplicationIcon>Assets/mkvprep.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../MkvPrep.Core/MkvPrep.Core.csproj" />
+    <PackageReference Include="LibVLCSharp.WPF" Version="3.10.2" />
+    <EmbeddedResource Include="Data/LanguageSubtags.tsv" LogicalName="MkvPrep.App.LanguageSubtags.tsv" />
+    <Resource Include="Assets/CodecLogos/*.png" />
+    <Resource Include="Assets/mkvprep.ico" />
+    <Resource Include="Assets/mkvprep-logo.png" />
+  </ItemGroup>
+</Project>

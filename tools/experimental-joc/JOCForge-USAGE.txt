@@ -1,0 +1,8 @@
+JOCForge 1.2.1 (windows-x86_64)
+==========================================
+jocforge.exe: selected ADM BWF -> E-AC-3 JOC encoder
+Quick start
+  .\jocforge.exe --help
+  .\jocforge.exe encode "$PWD/INPUT.adm.wav" "$PWD/OUTPUT.candidate.ec3" --data-rate 1024
+  mkdir "$PWD/flat7x-output"
+  .\jocforge.exe encode "$PWD/INPUT.adm.wav" "$PWD/flat7x-output/OUTPUT.candidate.ec3" --joc-layout flat7x

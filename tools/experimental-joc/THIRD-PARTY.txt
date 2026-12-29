@@ -1,0 +1,48 @@
+Third-party tools for experimental E-AC-3 Atmos encoding
+
+MKV Prep invokes these standalone Windows x64 programs as separate processes.
+Place oadec.exe and, for the experimental encoder, jocforge.exe in this
+directory before publishing MKV Prep.
+
+JOCForge 1.2.1, modified for MKV Prep
+License: Apache-2.0. See JOCForge-LICENSE.txt and JOCForge-THIRD-PARTY-NOTICES.md.
+Release: https://github.com/chyinan/JOCForge/releases/tag/v1.2.1
+Source: https://github.com/chyinan/JOCForge/tree/v1.2.1
+Upstream commit: 4a692504c71f96d8366319cc42955b3a39290cfb
+Source modifications: JOCForge-mkvprep-buffered-output.patch, included here.
+jocforge.exe SHA-256: 4b7fb74bd8d2c90644fb8ae01bf1fe8edf3012bbd763d10b8ca04eab8fd4b8fd
+
+To build on Windows x64, check out the commit above, apply the patch with
+git apply, and run the following in an x64 Visual Studio Developer shell with
+Rust 1.101.0 (x86_64-pc-windows-msvc) available:
+
+  cargo build --release -p jocforge --locked
+
+The build produces target/release/jocforge.exe. For compatible ADM output
+MKV Prep opts into buffered writes and incremental output-state validation
+with JOCFORGE_BUFFERED_ADM_OUTPUT=1 and JOCFORGE_COMPACT_OUTPUT_STATE=1.
+The complete ledger and staged file are still checked before publication.
+
+oadec 0.21.0
+License: GPL-3.0-only. See oadec-LICENSE.txt.
+Release: https://github.com/blast1see/oadec/releases/tag/v0.21.0
+Source tag: https://github.com/blast1see/oadec/tree/v0.21.0
+Commit: e99b48296edc7129fe2e387522574b217942ebec
+Release ZIP SHA-256: b1ec7a1761402783cc66b2f80936c9573a6374d729c961d8f87b8a18fa61caeb
+oadec.exe SHA-256: 4a202e3f3f3987e095ffd92fe50b2cee08ea28d420d44848c1a66b3c136f36cc
+oadec-0.21.0-source.tar.gz SHA-256: f0055bf56dc2531423dfaba38f3f596b3bd910ca74ea7a56eeb11ad8cd0a7dec
+
+The oadec source archive contains the pinned release's source, Cargo lockfile,
+toolchain configuration, and build scripts. Optional encoded media and binary
+test and fuzz fixtures are excluded. The complete upstream tree is available
+at the source tag above.
+
+To build oadec on Windows x64, check out the source tag above, open a shell in
+that checkout with Rustup and Microsoft C++ Build Tools installed, and run the
+same commands as the upstream release workflow:
+
+  rustup toolchain install
+  cargo build --release -p oadec-cli --locked
+
+The build produces target/release/oadec.exe. The upstream release workflow is
+https://github.com/blast1see/oadec/blob/v0.21.0/.github/workflows/release.yml.

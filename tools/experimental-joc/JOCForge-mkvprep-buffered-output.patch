@@ -1,0 +1,1177 @@
+diff --git a/crates/jocforge-application/src/output_publication.rs b/crates/jocforge-application/src/output_publication.rs
+index 8bae5e3..6beb20c 100644
+--- a/crates/jocforge-application/src/output_publication.rs
++++ b/crates/jocforge-application/src/output_publication.rs
+@@ -29,7 +29,7 @@ pub use jocforge_domain::transaction::{
+ };
+ 
+ pub use jocforge_domain::publication::{
+-    OutputDurableAppendReceipt, OutputFinalExposureReceipt, OutputFinalizeProposal,
++    OutputAppendPersistence, OutputAppendReceipt, OutputFinalExposureReceipt, OutputFinalizeProposal,
+     OutputFinalizedProposal, OutputOwner, OutputOwnerError, OutputOwnerStateReference,
+     OutputSourceAfterProposal, OutputSourceProposal,
+ };
+@@ -473,6 +473,15 @@ impl ProgrammeOutputBinding {
+         })
+     }
+ 
++    /// Keeps the admitted configuration and validates its cold root before selecting the
++    /// compact state representation for this private single-carrier execution.
++    pub fn fresh_cold_compact_execution_binding(&self) -> Result<Self, OutputRootBindingError> {
++        let mut binding = self.fresh_cold_execution_binding()?;
++        binding.output_owner = OutputOwner::cold_compact(binding.output_owner.configuration().clone())
++            .map_err(OutputRootBindingError::OutputOwner)?;
++        Ok(binding)
++    }
++
+     pub(super) fn output_owner(&self) -> &OutputOwner {
+         &self.output_owner
+     }
+diff --git a/crates/jocforge-application/src/source_frame_bridge.rs b/crates/jocforge-application/src/source_frame_bridge.rs
+index 131d732..3d60720 100644
+--- a/crates/jocforge-application/src/source_frame_bridge.rs
++++ b/crates/jocforge-application/src/source_frame_bridge.rs
+@@ -722,6 +722,17 @@ pub fn stage_codec_owner_after_source_frame(
+     codec_owner.stage_source(&accepted_frame, &short_flags, output_after)
+ }
+ 
++/// Stages the codec owner against validated, private buffered output.
++pub fn stage_codec_owner_after_buffered_source_frame(
++    codec_owner: &CodecOwnerRoot,
++    candidate: &SelectedSourceFrameCandidate<'_>,
++    output_after: Option<&OutputSourceAfterProposal>,
++) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
++    let short_flags = candidate.codec_short_flags();
++    let accepted_frame = candidate.accepted_codec_frame();
++    codec_owner.stage_source_with_buffered_output(&accepted_frame, &short_flags, output_after)
++}
++
+ /// Stages the Codec owner with the source's Flat7x overlap-history after-value.
+ pub fn stage_codec_owner_after_source_frame_with_d0_history(
+     codec_owner: &CodecOwnerRoot,
+diff --git a/crates/jocforge-domain/src/codec/owner.rs b/crates/jocforge-domain/src/codec/owner.rs
+index e2180b9..ef3f08a 100644
+--- a/crates/jocforge-domain/src/codec/owner.rs
++++ b/crates/jocforge-domain/src/codec/owner.rs
+@@ -8,7 +8,7 @@ use crate::{
+     analysis::structure_refresh::{F07_BLOCKS_PER_FRAME, F07_FULLBAND_LANES},
+     codec::frame_size::Eac3FrameSize,
+     integrity::{crc16::eac3_crc16, programme_owner::IntegrityF12SourceReceipts},
+-    publication::{OutputSourceAfterProposal, OutputSourceCommitReceipt},
++    publication::{OutputAppendPersistence, OutputSourceAfterProposal, OutputSourceCommitReceipt},
+     timeline::{CodecSourceIndex, FrontendCallbackIndex, PublishedAuIndex, source_for_callback},
+     transaction::{
+         AttemptId, CallbackLineageIdentity, CallbackTransactionId, GtcOwnerId, GtcOwnerReceipt,
+@@ -354,6 +354,33 @@ impl CodecOwnerRoot {
+         current_short_flags: &CodecShortFlags,
+         output_after: Option<&OutputSourceAfterProposal>,
+         d0_history_after: Option<&Flat7xD0OverlapHistory>,
++    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
++        self.stage_source_with_output_persistence(
++            accepted_frame, current_short_flags, output_after, d0_history_after, OutputAppendPersistence::Durable,
++        )
++    }
++
++    pub fn stage_source_with_buffered_output(
++        &self,
++        accepted_frame: &AcceptedCodecFrame,
++        current_short_flags: &CodecShortFlags,
++        output_after: Option<&OutputSourceAfterProposal>,
++    ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
++        if self.d0_overlap_history.is_some() {
++            return Err(CodecOwnerStageError::D0HistoryUnavailable);
++        }
++        self.stage_source_with_output_persistence(
++            accepted_frame, current_short_flags, output_after, None, OutputAppendPersistence::Buffered,
++        )
++    }
++
++    fn stage_source_with_output_persistence(
++        &self,
++        accepted_frame: &AcceptedCodecFrame,
++        current_short_flags: &CodecShortFlags,
++        output_after: Option<&OutputSourceAfterProposal>,
++        d0_history_after: Option<&Flat7xD0OverlapHistory>,
++        persistence: OutputAppendPersistence,
+     ) -> Result<CodecOwnerProposal, CodecOwnerStageError> {
+         if accepted_frame.codec_rate != self.codec_rate {
+             return Err(CodecOwnerStageError::FrameProfileMismatch);
+@@ -361,7 +388,7 @@ impl CodecOwnerRoot {
+         if self.d0_overlap_history.is_none() && d0_history_after.is_some() {
+             return Err(CodecOwnerStageError::D0HistoryUnavailable);
+         }
+-        validate_publication(accepted_frame, output_after)?;
++        validate_publication(accepted_frame, output_after, persistence)?;
+         self.propose_after_source(accepted_frame, current_short_flags, d0_history_after)
+     }
+ 
+@@ -725,6 +752,7 @@ pub enum CodecOwnerStageError {
+ fn validate_publication(
+     accepted_frame: &AcceptedCodecFrame,
+     output_after: Option<&OutputSourceAfterProposal>,
++    persistence: OutputAppendPersistence,
+ ) -> Result<(), CodecOwnerStageError> {
+     let source = accepted_frame.source_index.value();
+     if source < SUPPRESSED_SOURCE_COUNT {
+@@ -737,7 +765,7 @@ fn validate_publication(
+ 
+     let output_after = output_after.ok_or(CodecOwnerStageError::MissingDurableAppend)?;
+     let receipt = output_after
+-        .durable_append_receipt()
++        .append_receipt()
+         .ok_or(CodecOwnerStageError::MissingDurableAppend)?;
+     let au_index = source
+         .checked_sub(SUPPRESSED_SOURCE_COUNT)
+@@ -764,8 +792,7 @@ fn validate_publication(
+         || receipt.bytes_written() != accepted_frame.frame_bytes
+         || receipt.readback_sha256() != &accepted_frame.frame_sha256
+         || receipt.crc_residual() != 0
+-        || !receipt.file_fsync()
+-        || !receipt.durable()
++        || receipt.persistence() != persistence
+     {
+         return Err(CodecOwnerStageError::DurableAppendMismatch);
+     }
+@@ -1087,7 +1114,7 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn published_source_requires_a_matching_f15_durable_append_receipt() {
++    fn published_source_requires_a_matching_f15_append_receipt() {
+         let frame = [0; FRAME_BYTES];
+         let accepted = complete_frame(2, &frame);
+         let root = CodecOwnerRoot::cold();
+diff --git a/crates/jocforge-domain/src/publication/mod.rs b/crates/jocforge-domain/src/publication/mod.rs
+index dafe765..7544d73 100644
+--- a/crates/jocforge-domain/src/publication/mod.rs
++++ b/crates/jocforge-domain/src/publication/mod.rs
+@@ -23,7 +23,7 @@ pub use flat7x_elementary_stream_stage::{
+     Flat7xFileStageReceipt, Flat7xStreamVerifier,
+ };
+ pub use output_owner::{
+-    OutputAppendProposal, OutputConfiguration, OutputDurableAppendReceipt,
++    OutputAppendProposal, OutputConfiguration, OutputAppendPersistence, OutputAppendReceipt,
+     OutputFinalExposureReceipt, OutputFinalizeProposal, OutputFinalizedProposal, OutputOwner,
+     OutputOwnerCommitReceipt, OutputOwnerError, OutputOwnerStateReference, OutputProvider,
+     OutputSourceAfterProposal, OutputSourceCommitReceipt, OutputSourceIdentity,
+diff --git a/crates/jocforge-domain/src/publication/output_owner.rs b/crates/jocforge-domain/src/publication/output_owner.rs
+index 40ccc79..14eaede 100644
+--- a/crates/jocforge-domain/src/publication/output_owner.rs
++++ b/crates/jocforge-domain/src/publication/output_owner.rs
+@@ -399,6 +399,16 @@ struct LedgerEntry {
+ }
+ 
+ impl LedgerEntry {
++    fn canonical_bytes(&self) -> [u8; 54] {
++        let mut bytes = [0; 54];
++        bytes[..8].copy_from_slice(&self.au_index.value().to_le_bytes());
++        bytes[8..16].copy_from_slice(&self.offset.to_le_bytes());
++        bytes[16..20].copy_from_slice(&self.length.to_le_bytes());
++        bytes[20..52].copy_from_slice(&self.frame_sha256);
++        bytes[52..54].copy_from_slice(&self.crc_residual.to_le_bytes());
++        bytes
++    }
++
+     fn as_json(&self) -> Value {
+         json!({
+             "au_index": self.au_index.value(),
+@@ -441,7 +451,7 @@ impl OutputLedger {
+     }
+ }
+ 
+-#[derive(Clone, Debug, Eq, PartialEq)]
++#[derive(Clone, Debug)]
+ struct OutputState {
+     profile_id: String,
+     provider_sha256: [u8; 32],
+@@ -452,13 +462,14 @@ struct OutputState {
+     published_au_count: u64,
+     durable_length: u64,
+     ledger: OutputLedger,
++    compact_ledger_hasher: Option<Sha256>,
+     finalized: bool,
+     product_name: String,
+     final_product_sha256: Option<[u8; 32]>,
+ }
+ 
+ impl OutputState {
+-    fn from_configuration(configuration: &OutputConfiguration) -> Self {
++    fn from_configuration(configuration: &OutputConfiguration, compact: bool) -> Self {
+         Self {
+             profile_id: configuration.profile_id.clone(),
+             provider_sha256: configuration.provider_sha256,
+@@ -469,6 +480,7 @@ impl OutputState {
+             published_au_count: 0,
+             durable_length: 0,
+             ledger: OutputLedger::default(),
++            compact_ledger_hasher: compact.then(Self::new_ledger_hasher),
+             finalized: false,
+             product_name: configuration.product_name.clone(),
+             final_product_sha256: None,
+@@ -492,8 +504,36 @@ impl OutputState {
+         })
+     }
+ 
++    fn new_ledger_hasher() -> Sha256 {
++        Sha256::new_with_prefix(b"OutputLedgerEntriesV2\0")
++    }
++
++    fn append_entry(&mut self, entry: LedgerEntry) {
++        if let Some(hasher) = &mut self.compact_ledger_hasher {
++            hasher.update(entry.canonical_bytes());
++        }
++        self.ledger.push(entry);
++    }
++
++    fn validate_compact_ledger(&self) -> Result<(), OutputOwnerError> {
++        if let Some(hasher) = &self.compact_ledger_hasher {
++            let mut rebuilt = Self::new_ledger_hasher();
++            for entry in self.ledger.iter() {
++                rebuilt.update(entry.canonical_bytes());
++            }
++            if rebuilt.finalize() != hasher.clone().finalize() {
++                return Err(OutputOwnerError::FinalizeLedger);
++            }
++        }
++        Ok(())
++    }
++
+     fn canonical_bytes(&self) -> Result<Vec<u8>, OutputOwnerError> {
+-        let mut bytes = b"OutputStateV1\0".to_vec();
++        let mut bytes = if self.compact_ledger_hasher.is_some() {
++            b"OutputStateV2\0".to_vec()
++        } else {
++            b"OutputStateV1\0".to_vec()
++        };
+         append_text(&mut bytes, &self.profile_id)?;
+         append_text(&mut bytes, &self.attempt_id)?;
+         append_text(&mut bytes, &self.staging_name)?;
+@@ -507,12 +547,14 @@ impl OutputState {
+                 .map_err(|_| OutputOwnerError::StateEncoding)?
+                 .to_le_bytes(),
+         );
+-        for entry in self.ledger.iter() {
+-            bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
+-            bytes.extend_from_slice(&entry.offset.to_le_bytes());
+-            bytes.extend_from_slice(&entry.length.to_le_bytes());
+-            bytes.extend_from_slice(&entry.frame_sha256);
+-            bytes.extend_from_slice(&entry.crc_residual.to_le_bytes());
++        if let Some(hasher) = &self.compact_ledger_hasher {
++            // Include the count and the commitment to the same complete entry sequence.
++            // The full ledger remains available for the finalisation checks.
++            bytes.extend_from_slice(&hasher.clone().finalize());
++        } else {
++            for entry in self.ledger.iter() {
++                bytes.extend_from_slice(&entry.canonical_bytes());
++            }
+         }
+         bytes.push(u8::from(self.finalized));
+         append_text(&mut bytes, &self.product_name)?;
+@@ -542,7 +584,7 @@ pub struct OutputOwner {
+     state: OutputState,
+ }
+ 
+-/// Read-only GTC state-reference view over the complete canonical OutputStateV1.
++/// Read-only GTC state-reference view over the canonical output state.
+ ///
+ /// This carries the owner's current canonical bytes and the instance-specific
+ /// cold digest. It creates neither a GTC OwnerReceipt nor a parent commit.
+@@ -594,13 +636,25 @@ impl OutputOwnerStateReference {
+ 
+ impl OutputOwner {
+     pub fn cold(configuration: OutputConfiguration) -> Self {
+-        let state = OutputState::from_configuration(&configuration);
++        let state = OutputState::from_configuration(&configuration, false);
+         Self {
+             configuration,
+             state,
+         }
+     }
+ 
++    /// Creates a private single-carrier execution state with a compact ledger commitment.
++    pub fn cold_compact(configuration: OutputConfiguration) -> Result<Self, OutputOwnerError> {
++        if configuration.flat7x_target().is_some() {
++            return Err(OutputOwnerError::ProviderProfile);
++        }
++        let state = OutputState::from_configuration(&configuration, true);
++        Ok(Self {
++            configuration,
++            state,
++        })
++    }
++
+     pub fn prepare_source(
+         &self,
+         identity: OutputSourceIdentity,
+@@ -810,7 +864,7 @@ impl OutputOwner {
+             .durable_length
+             .checked_add(u64::from(self.configuration.frame_bytes))
+             .ok_or(OutputOwnerError::CountOverflow)?;
+-        after_state.ledger.push(entry.clone());
++        after_state.append_entry(entry.clone());
+ 
+         let proposed_after_sha256 = after_state.sha256()?;
+         let proposal = OutputAppendProposal {
+@@ -855,6 +909,7 @@ impl OutputOwner {
+                 return Err(OutputOwnerError::FinalizeLedger);
+             }
+         }
++        self.state.validate_compact_ledger()?;
+         let ledger_sha256 = sha256(&ledger_preimage(&self.state.ledger)?);
+         Ok(OutputFinalizeProposal {
+             attempt_id: self.state.attempt_id.clone(),
+@@ -893,7 +948,10 @@ impl OutputOwner {
+     /// Returns the complete immutable owner state under the approved GTC member key.
+     pub fn state_reference(&self) -> Result<OutputOwnerStateReference, OutputOwnerError> {
+         let canonical_bytes = self.state.canonical_bytes()?;
+-        let cold_state = OutputState::from_configuration(&self.configuration);
++        let cold_state = OutputState::from_configuration(
++            &self.configuration,
++            self.state.compact_ledger_hasher.is_some(),
++        );
+         let cold_bytes = cold_state.canonical_bytes()?;
+         Ok(OutputOwnerStateReference {
+             generation: self.state.generation,
+@@ -980,7 +1038,7 @@ impl OutputSuppressedSourceProposal {
+         let receipt = OutputSourceCommitReceipt::Suppressed(self.receipt);
+         OutputSourceAfterProposal {
+             receipt,
+-            durable_append_receipt: None,
++            append_receipt: None,
+             after_owner: self.after_owner,
+         }
+     }
+@@ -1132,8 +1190,25 @@ impl OutputAppendProposal {
+         write_calls: Vec<u64>,
+         readback_sha256: [u8; 32],
+         crc_residual: u16,
+-    ) -> Result<OutputDurableAppendReceipt, OutputOwnerError> {
+-        self.build_durable_append_receipt(write_calls, readback_sha256, crc_residual)
++    ) -> Result<OutputAppendReceipt, OutputOwnerError> {
++        self.build_append_receipt(write_calls, readback_sha256, crc_residual, OutputAppendPersistence::Durable)
++    }
++
++    /// Records a checked append to private buffered scratch, before platform sync.
++    ///
++    /// # Safety
++    ///
++    /// The caller must use the configured attempt and staging file. It must complete
++    /// the same write, extent, readback and CRC checks required for durable appends.
++    /// A buffered receipt does not prove persistence and cannot expose a product.
++    #[allow(unsafe_code)]
++    pub unsafe fn record_buffered_io_success(
++        &self,
++        write_calls: Vec<u64>,
++        readback_sha256: [u8; 32],
++        crc_residual: u16,
++    ) -> Result<OutputAppendReceipt, OutputOwnerError> {
++        self.build_append_receipt(write_calls, readback_sha256, crc_residual, OutputAppendPersistence::Buffered)
+     }
+ 
+     /// Records a trusted pair-aware IO receipt against this aggregate OutputOwner proposal.
+@@ -1151,7 +1226,7 @@ impl OutputAppendProposal {
+     pub unsafe fn record_flat7x_pair_io_success(
+         &self,
+         receipt: &Flat7xAuAppendReceiptCandidate,
+-    ) -> Result<OutputDurableAppendReceipt, OutputOwnerError> {
++    ) -> Result<OutputAppendReceipt, OutputOwnerError> {
+         let expected_au = self.identity.au_index.ok_or(OutputOwnerError::AuOrder)?;
+         if receipt.attempt_id() != self.attempt_id
+             || receipt.au_index() != expected_au
+@@ -1164,10 +1239,11 @@ impl OutputAppendProposal {
+         {
+             return Err(OutputOwnerError::DurableReceipt);
+         }
+-        self.build_durable_append_receipt(
++        self.build_append_receipt(
+             receipt.write_calls().to_vec(),
+             *receipt.readback_sha256(),
+             0,
++            OutputAppendPersistence::Durable,
+         )
+     }
+ 
+@@ -1177,16 +1253,17 @@ impl OutputAppendProposal {
+         write_calls: Vec<u64>,
+         readback_sha256: [u8; 32],
+         crc_residual: u16,
+-    ) -> Result<OutputDurableAppendReceipt, OutputOwnerError> {
+-        self.build_durable_append_receipt(write_calls, readback_sha256, crc_residual)
++    ) -> Result<OutputAppendReceipt, OutputOwnerError> {
++        self.build_append_receipt(write_calls, readback_sha256, crc_residual, OutputAppendPersistence::Durable)
+     }
+ 
+-    fn build_durable_append_receipt(
++    fn build_append_receipt(
+         &self,
+         write_calls: Vec<u64>,
+         readback_sha256: [u8; 32],
+         crc_residual: u16,
+-    ) -> Result<OutputDurableAppendReceipt, OutputOwnerError> {
++        persistence: OutputAppendPersistence,
++    ) -> Result<OutputAppendReceipt, OutputOwnerError> {
+         let written = write_calls.iter().try_fold(0_u64, |sum, count| {
+             if *count == 0 {
+                 return None;
+@@ -1201,7 +1278,7 @@ impl OutputAppendProposal {
+         {
+             return Err(OutputOwnerError::DurableReceipt);
+         }
+-        Ok(OutputDurableAppendReceipt {
++        Ok(OutputAppendReceipt {
+             proposal_sha256: self.proposal_sha256()?,
+             attempt_id: self.attempt_id.clone(),
+             au_index: self.identity.au_index.ok_or(OutputOwnerError::AuOrder)?,
+@@ -1210,14 +1287,31 @@ impl OutputAppendProposal {
+             write_calls,
+             readback_sha256,
+             crc_residual,
+-            file_fsync: true,
+-            durable: true,
++            persistence,
+         })
+     }
+ 
+     pub fn complete(
+         self,
+-        receipt: OutputDurableAppendReceipt,
++        receipt: OutputAppendReceipt,
++    ) -> Result<OutputSourceAfterProposal, OutputOwnerError> {
++        self.complete_append(receipt, OutputAppendPersistence::Durable)
++    }
++
++    pub fn complete_buffered(
++        self,
++        receipt: OutputAppendReceipt,
++    ) -> Result<OutputSourceAfterProposal, OutputOwnerError> {
++        if self.after_owner.configuration().flat7x_target().is_some() {
++            return Err(OutputOwnerError::DurableReceipt);
++        }
++        self.complete_append(receipt, OutputAppendPersistence::Buffered)
++    }
++
++    fn complete_append(
++        self,
++        receipt: OutputAppendReceipt,
++        persistence: OutputAppendPersistence,
+     ) -> Result<OutputSourceAfterProposal, OutputOwnerError> {
+         if receipt.attempt_id != self.attempt_id
+             || receipt.au_index != self.identity.au_index.ok_or(OutputOwnerError::AuOrder)?
+@@ -1225,8 +1319,7 @@ impl OutputAppendProposal {
+             || usize::try_from(receipt.bytes_written).ok() != Some(self.frame_bytes.len())
+             || receipt.readback_sha256 != self.frame_sha256
+             || receipt.crc_residual != 0
+-            || !receipt.file_fsync
+-            || !receipt.durable
++            || receipt.persistence != persistence
+             || receipt.proposal_sha256 != self.proposal_sha256()?
+             || self.after_owner.state.sha256()? != self.proposed_after_sha256
+         {
+@@ -1241,14 +1334,20 @@ impl OutputAppendProposal {
+         };
+         Ok(OutputSourceAfterProposal {
+             receipt: OutputSourceCommitReceipt::Published(source_receipt),
+-            durable_append_receipt: Some(receipt),
++            append_receipt: Some(receipt),
+             after_owner,
+         })
+     }
+ }
+ 
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum OutputAppendPersistence {
++    Durable,
++    Buffered,
++}
++
+ #[derive(Clone, Debug, Eq, PartialEq)]
+-pub struct OutputDurableAppendReceipt {
++pub struct OutputAppendReceipt {
+     proposal_sha256: [u8; 32],
+     attempt_id: String,
+     au_index: PublishedAuIndex,
+@@ -1257,14 +1356,16 @@ pub struct OutputDurableAppendReceipt {
+     write_calls: Vec<u64>,
+     readback_sha256: [u8; 32],
+     crc_residual: u16,
+-    file_fsync: bool,
+-    durable: bool,
++    persistence: OutputAppendPersistence,
+ }
+ 
+-impl OutputDurableAppendReceipt {
++impl OutputAppendReceipt {
+     pub fn as_json(&self) -> Value {
+         json!({
+-            "schema": "durable-append-receipt.v1",
++            "schema": match self.persistence {
++                OutputAppendPersistence::Durable => "durable-append-receipt.v1",
++                OutputAppendPersistence::Buffered => "buffered-append-receipt.v1",
++            },
+             "proposal_sha256": hex_lower(&self.proposal_sha256),
+             "attempt_id": self.attempt_id,
+             "au_index": self.au_index.value(),
+@@ -1273,8 +1374,8 @@ impl OutputDurableAppendReceipt {
+             "write_calls": self.write_calls,
+             "readback_sha256": hex_lower(&self.readback_sha256),
+             "crc_residual": self.crc_residual,
+-            "file_fsync": self.file_fsync,
+-            "durable": self.durable,
++            "file_fsync": self.file_fsync(),
++            "durable": self.durable(),
+         })
+     }
+ 
+@@ -1307,11 +1408,15 @@ impl OutputDurableAppendReceipt {
+     }
+ 
+     pub const fn file_fsync(&self) -> bool {
+-        self.file_fsync
++        self.durable()
+     }
+ 
+     pub const fn durable(&self) -> bool {
+-        self.durable
++        matches!(self.persistence, OutputAppendPersistence::Durable)
++    }
++
++    pub const fn persistence(&self) -> OutputAppendPersistence {
++        self.persistence
+     }
+ }
+ 
+@@ -1366,7 +1471,7 @@ impl OutputSourceCommitReceipt {
+ #[derive(Debug)]
+ pub struct OutputSourceAfterProposal {
+     receipt: OutputSourceCommitReceipt,
+-    durable_append_receipt: Option<OutputDurableAppendReceipt>,
++    append_receipt: Option<OutputAppendReceipt>,
+     after_owner: OutputOwner,
+ }
+ 
+@@ -1375,8 +1480,8 @@ impl OutputSourceAfterProposal {
+         self.receipt
+     }
+ 
+-    pub const fn durable_append_receipt(&self) -> Option<&OutputDurableAppendReceipt> {
+-        self.durable_append_receipt.as_ref()
++    pub const fn append_receipt(&self) -> Option<&OutputAppendReceipt> {
++        self.append_receipt.as_ref()
+     }
+ 
+     pub fn after_owner(&self) -> &OutputOwner {
+@@ -1589,11 +1694,7 @@ fn ledger_preimage(ledger: &OutputLedger) -> Result<Vec<u8>, OutputOwnerError> {
+             .to_le_bytes(),
+     );
+     for entry in ledger.iter() {
+-        bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
+-        bytes.extend_from_slice(&entry.offset.to_le_bytes());
+-        bytes.extend_from_slice(&entry.length.to_le_bytes());
+-        bytes.extend_from_slice(&entry.frame_sha256);
+-        bytes.extend_from_slice(&entry.crc_residual.to_le_bytes());
++        bytes.extend_from_slice(&entry.canonical_bytes());
+     }
+     Ok(bytes)
+ }
+@@ -1612,6 +1713,72 @@ mod ledger_tests {
+         }
+     }
+ 
++    fn configuration() -> OutputConfiguration {
++        OutputConfiguration::from_provider_json(
++            include_bytes!("../../tests/fixtures/output_owner/synthetic-output-provider.json"),
++            1_536,
++            "compact-state-test",
++            "sample.ec3",
++        )
++        .unwrap()
++    }
++
++    #[test]
++    fn compact_state_has_fixed_size_and_commits_to_every_entry() {
++        let configuration = configuration();
++        let mut committed = OutputOwner::cold_compact(configuration.clone()).unwrap();
++        let cold = committed.state_reference().unwrap();
++        let legacy = OutputOwner::cold(configuration).state_reference().unwrap();
++        assert!(legacy.canonical_bytes().starts_with(b"OutputStateV1\0"));
++        assert!(cold.canonical_bytes().starts_with(b"OutputStateV2\0"));
++        for index in 0..255 {
++            committed.state.append_entry(entry(index, 0));
++        }
++
++        let before = committed.state_reference().unwrap();
++        assert_eq!(before.cold_sha256(), cold.cold_sha256());
++        assert_eq!(before.canonical_bytes().len(), cold.canonical_bytes().len());
++        let mut first = committed.state.clone();
++        let mut second = committed.state.clone();
++        first.append_entry(entry(255, 1));
++        second.append_entry(entry(255, 2));
++        assert_ne!(first.sha256().unwrap(), second.sha256().unwrap());
++        assert_eq!(committed.state_reference().unwrap(), before);
++        assert!(committed.state.validate_compact_ledger().is_ok());
++        assert!(first.validate_compact_ledger().is_ok());
++        assert!(second.validate_compact_ledger().is_ok());
++
++        first.ledger = second.ledger;
++        assert_eq!(first.validate_compact_ledger(), Err(OutputOwnerError::FinalizeLedger));
++    }
++
++    #[test]
++    #[ignore = "run explicitly for ledger reference timing"]
++    fn benchmark_large_output_state_reference() {
++        use std::{hint::black_box, time::Instant};
++
++        let configuration = configuration();
++        let mut legacy = OutputOwner::cold(configuration.clone());
++        let mut compact = OutputOwner::cold_compact(configuration).unwrap();
++        for index in 0..250_000 {
++            let entry = entry(index, 0);
++            legacy.state.append_entry(entry.clone());
++            compact.state.append_entry(entry);
++        }
++
++        for (name, owner) in [("legacy", &legacy), ("compact", &compact)] {
++            let reference_bytes = owner.state_reference().unwrap().canonical_bytes().len();
++            let started = Instant::now();
++            for _ in 0..32 {
++                black_box(owner.state_reference().unwrap());
++            }
++            eprintln!(
++                "{name}: {reference_bytes} canonical bytes and {:.3} ms per reference",
++                started.elapsed().as_secs_f64() * 1_000.0 / 32.0,
++            );
++        }
++    }
++
+     #[test]
+     fn concurrent_proposals_keep_chronological_and_independent_ledger_snapshots() {
+         let mut before = OutputLedger::default();
+diff --git a/crates/jocforge-io/src/atomic_output/memory.rs b/crates/jocforge-io/src/atomic_output/memory.rs
+index f4d18fd..54d37b4 100644
+--- a/crates/jocforge-io/src/atomic_output/memory.rs
++++ b/crates/jocforge-io/src/atomic_output/memory.rs
+@@ -12,7 +12,7 @@
+ use jocforge_domain::{
+     integrity::crc16::eac3_crc16,
+     publication::{
+-        OutputAppendProposal, OutputConfiguration, OutputDurableAppendReceipt,
++        OutputAppendProposal, OutputConfiguration, OutputAppendReceipt,
+         OutputFinalExposureReceipt, OutputFinalizeProposal,
+     },
+ };
+@@ -58,7 +58,7 @@ impl MemoryOutputStaging {
+     pub fn append(
+         &mut self,
+         proposal: &OutputAppendProposal,
+-    ) -> Result<OutputDurableAppendReceipt, OutputIoError> {
++    ) -> Result<OutputAppendReceipt, OutputIoError> {
+         match self.state {
+             SessionState::Abandoned => {
+                 return Err(OutputIoError::new(
+@@ -86,7 +86,7 @@ impl MemoryOutputStaging {
+     fn append_inner(
+         &mut self,
+         proposal: &OutputAppendProposal,
+-    ) -> Result<OutputDurableAppendReceipt, OutputIoError> {
++    ) -> Result<OutputAppendReceipt, OutputIoError> {
+         if proposal.attempt_id() != self.attempt_id || proposal.staging_name() != self.staging_name
+         {
+             return Err(OutputIoError::new(
+diff --git a/crates/jocforge-io/src/atomic_output/mod.rs b/crates/jocforge-io/src/atomic_output/mod.rs
+index 9ade8e0..e4890e5 100644
+--- a/crates/jocforge-io/src/atomic_output/mod.rs
++++ b/crates/jocforge-io/src/atomic_output/mod.rs
+@@ -16,7 +16,7 @@ use jocforge_domain::{
+     integrity::crc16::eac3_crc16,
+     publication::{
+         Flat7xAuAppendProposal, Flat7xAuAttemptRetirement, Flat7xAuOutputAfterProposal,
+-        OutputAppendProposal, OutputConfiguration, OutputDurableAppendReceipt,
++        OutputAppendProposal, OutputConfiguration, OutputAppendReceipt,
+         OutputFinalExposureReceipt, OutputFinalizeProposal,
+     },
+ };
+@@ -81,6 +81,7 @@ pub enum OutputIoFailure {
+     DurableReceipt,
+     FinalizeProposalIdentity,
+     FinalizeLength,
++    FinalizeReadbackMismatch,
+     IntentPathExists,
+     FinalPathExistsAtRename,
+     Rename,
+@@ -220,6 +221,7 @@ pub struct AtomicOutputStaging {
+     attempt_id: String,
+     file: Option<File>,
+     write_through: bool,
++    buffered_digest: Option<Sha256>,
+     state: SessionState,
+ }
+ 
+@@ -228,6 +230,25 @@ impl AtomicOutputStaging {
+     pub fn create(
+         directory: &Path,
+         configuration: &OutputConfiguration,
++    ) -> Result<Self, OutputIoError> {
++        Self::create_inner(directory, configuration, false)
++    }
++
++    /// Creates a private, cached staging file with checked appends and final disk sync.
++    pub fn create_buffered(
++        directory: &Path,
++        configuration: &OutputConfiguration,
++    ) -> Result<Self, OutputIoError> {
++        if configuration.flat7x_target().is_some() {
++            return Err(OutputIoError::new(OutputIoPhase::Setup, OutputIoFailure::ProposalIdentity));
++        }
++        Self::create_inner(directory, configuration, true)
++    }
++
++    fn create_inner(
++        directory: &Path,
++        configuration: &OutputConfiguration,
++        buffered: bool,
+     ) -> Result<Self, OutputIoError> {
+         let metadata = fs::metadata(directory)
+             .map_err(|error| OutputIoError::from_io(OutputIoPhase::Setup, &error))?;
+@@ -258,7 +279,7 @@ impl AtomicOutputStaging {
+         let mut options = OpenOptions::new();
+         options.read(true).write(true).create_new(true);
+         // The paired writer owns its own write/flush/sync receipt protocol.
+-        let write_through = cfg!(windows) && configuration.flat7x_target().is_none();
++        let write_through = cfg!(windows) && !buffered && configuration.flat7x_target().is_none();
+         #[cfg(windows)]
+         if write_through {
+             use std::os::windows::fs::OpenOptionsExt;
+@@ -287,6 +308,7 @@ impl AtomicOutputStaging {
+             attempt_id: configuration.attempt_id().to_owned(),
+             file: Some(file),
+             write_through,
++            buffered_digest: buffered.then(Sha256::new),
+             state: SessionState::Open,
+         })
+     }
+@@ -296,7 +318,7 @@ impl AtomicOutputStaging {
+     pub fn append(
+         &mut self,
+         proposal: &OutputAppendProposal,
+-    ) -> Result<OutputDurableAppendReceipt, OutputIoError> {
++    ) -> Result<OutputAppendReceipt, OutputIoError> {
+         if self.state == SessionState::Abandoned {
+             return Err(OutputIoError::new(
+                 OutputIoPhase::AppendPreflight,
+@@ -444,7 +466,7 @@ impl AtomicOutputStaging {
+     fn append_inner(
+         &mut self,
+         proposal: &OutputAppendProposal,
+-    ) -> Result<OutputDurableAppendReceipt, OutputIoError> {
++    ) -> Result<OutputAppendReceipt, OutputIoError> {
+         if proposal.attempt_id() != self.attempt_id || proposal.staging_name() != self.staging_name
+         {
+             return Err(OutputIoError::new(
+@@ -535,15 +557,21 @@ impl AtomicOutputStaging {
+         // A successful write on a Windows write-through handle already flushes
+         // the write without waiting for the file cache's lazy writer. The other
+         // staging handles complete durability with an explicit file sync.
+-        if !self.write_through {
+-            file.sync_all()
+-                .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendFileSync, &error))?;
+-        }
+-
+-        // SAFETY: this handle completed write-through or explicit file sync.
+-        // Its write progress, extent, exact readback, frame hash and CRC were checked.
+-        unsafe { proposal.record_durable_io_success(write_calls, readback_sha256, crc_residual) }
+-            .map_err(|_| {
++        let receipt = if let Some(digest) = self.buffered_digest.as_mut() {
++            digest.update(frame_bytes);
++            // SAFETY: the write extent, exact readback, frame hash and CRC were checked.
++            // This file remains private until final verification and sync.
++            unsafe { proposal.record_buffered_io_success(write_calls, readback_sha256, crc_residual) }
++        } else {
++            if !self.write_through {
++                file.sync_all()
++                    .map_err(|error| OutputIoError::from_io(OutputIoPhase::AppendFileSync, &error))?;
++            }
++            // SAFETY: the extent, exact readback, frame hash and CRC were checked,
++            // and the handle completed write-through or explicit file sync.
++            unsafe { proposal.record_durable_io_success(write_calls, readback_sha256, crc_residual) }
++        };
++        receipt.map_err(|_| {
+                 OutputIoError::new(
+                     OutputIoPhase::AppendFileSync,
+                     OutputIoFailure::DurableReceipt,
+@@ -599,6 +627,15 @@ impl AtomicOutputStaging {
+             ));
+         }
+         let product_sha256 = hash_file_exact(&mut staging_file, proposal.expected_length())?;
++        if self.buffered_digest.as_ref().is_some_and(|digest| {
++            let expected: [u8; 32] = digest.clone().finalize().into();
++            expected != product_sha256
++        }) {
++            return Err(OutputIoError::new(
++                OutputIoPhase::FinalizePreflight,
++                OutputIoFailure::FinalizeReadbackMismatch,
++            ));
++        }
+         staging_file
+             .flush()
+             .map_err(|error| OutputIoError::from_io(OutputIoPhase::FinalizeStagingSync, &error))?;
+diff --git a/crates/jocforge-io/src/atomic_output/tests.rs b/crates/jocforge-io/src/atomic_output/tests.rs
+index 8a868e1..a8ae102 100644
+--- a/crates/jocforge-io/src/atomic_output/tests.rs
++++ b/crates/jocforge-io/src/atomic_output/tests.rs
+@@ -179,8 +179,20 @@ fn advance_suppressed_sources_for_frame(mut owner: OutputOwner, frame: &[u8]) ->
+ }
+ 
+ fn terminal_output(scratch: &ScratchDirectory) -> (OutputOwner, AtomicOutputStaging) {
++    terminal_output_with_mode(scratch, false)
++}
++
++fn terminal_output_with_mode(
++    scratch: &ScratchDirectory,
++    buffered: bool,
++) -> (OutputOwner, AtomicOutputStaging) {
+     let mut owner = output_owner();
+-    let mut staging = AtomicOutputStaging::create(scratch.path(), owner.configuration()).unwrap();
++    let create = if buffered {
++        AtomicOutputStaging::create_buffered
++    } else {
++        AtomicOutputStaging::create
++    };
++    let mut staging = create(scratch.path(), owner.configuration()).unwrap();
+     let frame = [0_u8; FRAME_BYTES];
+     let frame_sha = frame_sha256(&frame);
+ 
+@@ -218,12 +230,52 @@ fn terminal_output(scratch: &ScratchDirectory) -> (OutputOwner, AtomicOutputStag
+             panic!("source {source} must publish")
+         };
+         let receipt = staging.append(&proposal).unwrap();
+-        owner = proposal.complete(receipt).unwrap().into_after_owner();
++        assert_eq!(receipt.durable(), !buffered);
++        assert_eq!(receipt.file_fsync(), !buffered);
++        let after = if buffered {
++            proposal.complete_buffered(receipt)
++        } else {
++            proposal.complete(receipt)
++        };
++        owner = after.unwrap().into_after_owner();
+     }
+ 
+     (owner, staging)
+ }
+ 
++#[test]
++fn buffered_output_writes_the_same_product_with_a_synced_finalization() {
++    let scratch = ScratchDirectory::new().unwrap();
++    let (owner, mut staging) = terminal_output_with_mode(&scratch, true);
++    assert!(!staging.product_path().exists());
++    let proposal = owner.prepare_finalize().unwrap();
++    let receipt = staging
++        .finalize_with_parent_sync(&proposal, |_| Ok(()))
++        .unwrap();
++    let finalized = proposal.complete(receipt).unwrap().into_after_owner();
++    assert_eq!(finalized.state_json()["finalized"], true);
++    assert_eq!(fs::read(staging.product_path()).unwrap(), vec![0_u8; FRAME_BYTES * 3]);
++}
++
++#[test]
++fn buffered_output_rejects_a_corrupted_staging_file_before_publication() {
++    let scratch = ScratchDirectory::new().unwrap();
++    let (owner, mut staging) = terminal_output_with_mode(&scratch, true);
++    // Simulate job scratch damage after a successful append. Keep the length
++    // unchanged so the check has to compare the actual product contents.
++    let mut file = OpenOptions::new().write(true).open(staging.staging_path()).unwrap();
++    file.write_all(&[1]).unwrap();
++    file.flush().unwrap();
++    drop(file);
++    let proposal = owner.prepare_finalize().unwrap();
++    let error = staging
++        .finalize_with_parent_sync(&proposal, |_| Ok(()))
++        .unwrap_err();
++    assert_eq!(error.failure(), OutputIoFailure::FinalizeReadbackMismatch);
++    assert!(!staging.product_path().exists());
++    assert!(!scratch.path().join(owner.configuration().intent_name()).exists());
++}
++
+ #[test]
+ fn selected_append_returns_durable_receipt_only_after_readback_and_fsync() {
+     let scratch = ScratchDirectory::new().unwrap();
+diff --git a/crates/jocforge-pipeline/src/encode_request.rs b/crates/jocforge-pipeline/src/encode_request.rs
+index 0a1e593..c5b9992 100644
+--- a/crates/jocforge-pipeline/src/encode_request.rs
++++ b/crates/jocforge-pipeline/src/encode_request.rs
+@@ -1650,12 +1650,34 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
+     })?;
+     let mut staging = ProgrammeOutputStaging::from_admitted_plan(&plan)
+         .map_err(EncodeRequestError::OutputStaging)?;
+-    let output_binding = plan
+-        .output_binding()
+-        .fresh_cold_execution_binding()
+-        .map_err(|error| {
+-            EncodeRequestError::OutputStaging(OutputPublicationError::Binding(error))
+-        })?;
++    #[cfg(windows)]
++    let private_adm_output = native_output
++        && !ac3_core
++        && !is_external_job_xml
++        && cmaf_rate.is_none()
++        && joc_layout == JocReconstructionLayout::ExistingSelectedFivePointOne
++        && signalling == EmdfCarriageProfile::DeployedCompat
++        && data_rate_kbps == 1024;
++    #[cfg(windows)]
++    let buffered_output = private_adm_output
++        && std::env::var_os("JOCFORGE_BUFFERED_ADM_OUTPUT").is_some_and(|value| value == "1");
++    #[cfg(windows)]
++    let compact_output_state = private_adm_output
++        && std::env::var_os("JOCFORGE_COMPACT_OUTPUT_STATE").is_some_and(|value| value == "1");
++    #[cfg(not(windows))]
++    let (buffered_output, compact_output_state) = (false, false);
++    #[cfg(windows)]
++    if buffered_output {
++        eprintln!("Using checked buffered ADM output staging; disk sync at finalization.");
++        staging.use_buffered_output();
++    }
++    let output_binding = if compact_output_state {
++        eprintln!("Using the incremental ADM output ledger.");
++        plan.output_binding().fresh_cold_compact_execution_binding()
++    } else {
++        plan.output_binding().fresh_cold_execution_binding()
++    }
++    .map_err(|error| EncodeRequestError::OutputStaging(OutputPublicationError::Binding(error)))?;
+ 
+     let assets = unpack_provider_supplements().map_err(EncodeRequestError::MeterPrepass)?;
+     let (meter_reference, measurement) = crate::loudness_cache::measure_for_encode(
+@@ -1770,6 +1792,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
+         metadata_owner,
+         codec_root,
+         output_binding,
++        buffered_output,
+     )
+     .map_err(EncodeRequestError::SourcePipeline)?;
+ 
+@@ -1982,7 +2005,8 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
+                             );
+                         }
+                         eprintln!(
+-                            "first AU durably staged: source={} au={} frame_bytes={} frame_sha256={} emdf_container_bytes={} staging_bytes={}",
++                            "first AU {}: source={} au={} frame_bytes={} frame_sha256={} emdf_container_bytes={} staging_bytes={}",
++                            if append.durable { "durably staged" } else { "buffered and checked" },
+                             source_index.value(),
+                             append.au_index,
+                             append.bytes_written,
+diff --git a/crates/jocforge-pipeline/src/output_publication.rs b/crates/jocforge-pipeline/src/output_publication.rs
+index eba2d44..9d52b34 100644
+--- a/crates/jocforge-pipeline/src/output_publication.rs
++++ b/crates/jocforge-pipeline/src/output_publication.rs
+@@ -21,7 +21,8 @@ use jocforge_application::{
+         AnalysisNumericPlanStage, CodecOwnerProposal, CodecOwnerRoot, CodecOwnerStageError,
+         Flat7xD0OverlapHistory, MetadataSourceProposal, NoneDrcOwnerAfterProposal,
+         SelectedSourceFrameCandidate, SourceFrameBridgeError, prepare_admitted_source_frame,
+-        stage_codec_owner_after_source_frame, stage_codec_owner_after_source_frame_with_d0_history,
++        stage_codec_owner_after_buffered_source_frame, stage_codec_owner_after_source_frame,
++        stage_codec_owner_after_source_frame_with_d0_history,
+     },
+ };
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -55,6 +56,7 @@ pub struct ProgrammeOutputStaging {
+     staging_owner_id: OutputStagingOwnerId,
+     configuration: OutputConfiguration,
+     flat7x_pair_owner: Option<Flat7xAuOutputOwner>,
++    buffered: bool,
+ }
+ 
+ #[derive(Debug)]
+@@ -115,9 +117,16 @@ impl ProgrammeOutputStaging {
+             staging_owner_id: binding.staging_owner_id().clone(),
+             configuration,
+             flat7x_pair_owner: None,
++            buffered: false,
+         }
+     }
+ 
++    #[cfg(windows)]
++    pub(crate) fn use_buffered_output(&mut self) {
++        debug_assert!(self.inner.is_none() && self.configuration.flat7x_target().is_none());
++        self.buffered = true;
++    }
++
+     pub(crate) fn take_flat7x_pair_output_owner(
+         &mut self,
+         binding: &ProgrammeOutputBinding,
+@@ -209,8 +218,12 @@ impl ProgrammeOutputStaging {
+             self.inner = Some(
+                 #[cfg(not(target_arch = "wasm32"))]
+                 {
+-                    AtomicOutputStaging::create(&self.directory, &self.configuration)
+-                        .map_err(OutputPublicationError::Io)?
++                    let create = if self.buffered {
++                        AtomicOutputStaging::create_buffered
++                    } else {
++                        AtomicOutputStaging::create
++                    };
++                    create(&self.directory, &self.configuration).map_err(OutputPublicationError::Io)?
+                 },
+                 #[cfg(target_arch = "wasm32")]
+                 {
+@@ -654,7 +667,7 @@ fn stage_source_frame_output_inner(
+ 
+     let output_after = stage_output_source(staging, binding, output_proposal)
+         .map_err(SourceFrameOutputStageError::Output)?;
+-    let codec_output_after = match (append_expected, output_after.durable_append_receipt()) {
++    let codec_output_after = match (append_expected, output_after.append_receipt()) {
+         (true, Some(_)) => Some(&output_after),
+         (false, None) => None,
+         (true, None) => return Err(SourceFrameOutputStageError::MissingDurableAppend),
+@@ -667,6 +680,9 @@ fn stage_source_frame_output_inner(
+             codec_output_after,
+             history,
+         ),
++        None if staging.buffered => {
++            stage_codec_owner_after_buffered_source_frame(codec_owner, candidate, codec_output_after)
++        }
+         None => stage_codec_owner_after_source_frame(codec_owner, candidate, codec_output_after),
+     }
+     .map_err(SourceFrameOutputStageError::CodecOwner)?;
+@@ -745,13 +761,16 @@ pub fn stage_output_source(
+     match proposal.into_proposal() {
+         OutputSourceProposal::Suppressed(proposal) => Ok(proposal.into_after()),
+         OutputSourceProposal::Append(proposal) => {
+-            let durable_receipt = staging
++            let receipt = staging
+                 .ensure_open(binding)?
+                 .append(&proposal)
+                 .map_err(OutputPublicationError::Io)?;
+-            proposal
+-                .complete(durable_receipt)
+-                .map_err(OutputPublicationError::Owner)
++            if staging.buffered {
++                proposal.complete_buffered(receipt)
++            } else {
++                proposal.complete(receipt)
++            }
++            .map_err(OutputPublicationError::Owner)
+         }
+     }
+ }
+diff --git a/crates/jocforge-pipeline/src/programme_roots.rs b/crates/jocforge-pipeline/src/programme_roots.rs
+index 97f8fd5..167c3fb 100644
+--- a/crates/jocforge-pipeline/src/programme_roots.rs
++++ b/crates/jocforge-pipeline/src/programme_roots.rs
+@@ -4,7 +4,7 @@
+ use std::sync::Arc;
+ 
+ use crate::source_execution::{
+-    DurableAppendSummary, Flat7xD0FrameSyntaxSummary, SourceFrameAdvance,
++    AppendSummary, Flat7xD0FrameSyntaxSummary, SourceFrameAdvance,
+ };
+ use jocforge_application::{
+     PreparedJobInput,
+@@ -86,7 +86,7 @@ pub(crate) struct ProgrammeCallbackCommit {
+     pub metadata_container_bytes: Option<usize>,
+     pub flat7x_d0_frame_syntax: Option<Flat7xD0FrameSyntaxSummary>,
+     pub flat7x_d0_block2_placement_receipt: Option<D0Block2PlacementReceipt>,
+-    pub append: Option<DurableAppendSummary>,
++    pub append: Option<AppendSummary>,
+     pub flat7x_source_role_map: Option<Flat7xSourceRoleMapReceipt>,
+     pub phase_generation_before: u64,
+     pub phase_generation_after: u64,
+@@ -122,6 +122,7 @@ pub(crate) struct ProgrammeOwnerRoots<'a> {
+     metadata: MetadataOwner,
+     codec: CodecOwnerRoot,
+     output: ProgrammeOutputBinding,
++    buffered_output: bool,
+ }
+ 
+ impl<'a> ProgrammeOwnerRoots<'a> {
+@@ -145,6 +146,7 @@ impl<'a> ProgrammeOwnerRoots<'a> {
+         metadata: MetadataOwner,
+         codec: CodecOwnerRoot,
+         output: ProgrammeOutputBinding,
++        buffered_output: bool,
+     ) -> Result<Self, String> {
+         let normal = prepared
+             .configuration()
+@@ -248,6 +250,7 @@ impl<'a> ProgrammeOwnerRoots<'a> {
+             metadata,
+             codec,
+             output,
++            buffered_output,
+         })
+     }
+ 
+@@ -480,6 +483,7 @@ impl<'a> ProgrammeOwnerRoots<'a> {
+             metadata: self.metadata,
+             codec: self.codec,
+             output: self.output,
++            buffered_output: self.buffered_output,
+         };
+         let receipt = ProgrammeCallbackCommit {
+             callback_transaction_id: transaction_id,
+@@ -708,8 +712,8 @@ impl<'a> ProgrammeOwnerRoots<'a> {
+                 if append.au_index != expected_au_index
+                     || append.bytes_written != self.output.output_configuration().frame_bytes()
+                     || append.crc_residual != 0
+-                    || !append.file_fsync
+-                    || !append.durable
++                    || append.file_fsync == self.buffered_output
++                    || append.durable == self.buffered_output
+                     || advance.metadata_container_bytes.is_none()
+                     || !matches!(
+                         advance.f14k_source.outcome(),
+@@ -823,6 +827,7 @@ impl<'a> ProgrammeOwnerRoots<'a> {
+             metadata: advance.metadata_owner,
+             codec: advance.codec_root,
+             output: output_after,
++            buffered_output: self.buffered_output,
+         };
+         let au_index = append.as_ref().map(|receipt| receipt.au_index);
+         let receipt = ProgrammeCallbackCommit {
+diff --git a/crates/jocforge-pipeline/src/source_execution.rs b/crates/jocforge-pipeline/src/source_execution.rs
+index 5bee45c..7e05381 100644
+--- a/crates/jocforge-pipeline/src/source_execution.rs
++++ b/crates/jocforge-pipeline/src/source_execution.rs
+@@ -44,7 +44,7 @@ use jocforge_application::{
+     },
+     meter_source_bridge::{Flat7xI0D0TargetPlan, ResolvedEncodingProfile},
+     output_publication::{
+-        AdmittedProductionPlan, OutputDurableAppendReceipt, OutputSourceAfterProposal,
++        AdmittedProductionPlan, OutputAppendReceipt, OutputSourceAfterProposal,
+         ProgrammeOutputBinding, prepare_output_source_for_flat7x_suppressed,
+         prepare_output_source_from_candidate, prepare_output_source_from_flat7x_pair,
+     },
+@@ -68,7 +68,7 @@ const FLAT7X_D0_OPTIONAL_FRAME_FIELDS_POLICY_ID: &str =
+ const FLAT7X_SOURCE_GENERATION_MODEL_ID: &str = "JOCFORGE_FLAT7X_SOURCE_GENERATION_SOURCE_INDEX_V1";
+ 
+ /// Receipt summary for one admitted durable append.
+-pub(crate) struct DurableAppendSummary {
++pub(crate) struct AppendSummary {
+     pub au_index: u64,
+     pub bytes_written: u32,
+     pub crc_residual: u16,
+@@ -126,7 +126,7 @@ pub(crate) struct SourceFrameAdvance<'pcm> {
+     pub flat7x_integrity_pair_receipts:
+         Option<jocforge_application::flat7x_pair_integrity::Flat7xI0D0F12PairReceipts>,
+     pub integrity_owner_receipt: IntegrityOwnerReceiptProposal,
+-    pub append: Option<DurableAppendSummary>,
++    pub append: Option<AppendSummary>,
+     pub owner_receipts: Vec<GtcOwnerReceipt>,
+ }
+ 
+@@ -662,7 +662,7 @@ pub(crate) fn stage_source_frame<'pcm>(
+     let output_receipt = output_binding_before
+         .gtc_receipt_after_source(&output_after, main_callback_transaction.clone())
+         .map_err(|error| format!("Output owner receipt: {error}"))?;
+-    let append = output_after.durable_append_receipt().map(to_append_summary);
++    let append = output_after.append_receipt().map(to_append_summary);
+     drop(frame_candidate);
+ 
+     let analysis_shared = analysis_stage
+@@ -1250,8 +1250,8 @@ pub(crate) fn stage_live_pair(
+     }
+ }
+ 
+-fn to_append_summary(receipt: &OutputDurableAppendReceipt) -> DurableAppendSummary {
+-    DurableAppendSummary {
++fn to_append_summary(receipt: &OutputAppendReceipt) -> AppendSummary {
++    AppendSummary {
+         au_index: receipt.au_index().value(),
+         bytes_written: receipt.bytes_written(),
+         crc_residual: receipt.crc_residual(),

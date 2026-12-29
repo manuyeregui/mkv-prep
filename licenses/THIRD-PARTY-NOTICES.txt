@@ -1,0 +1,49 @@
+Third-party managed libraries used by MKV Prep
+
+LibVLCSharp 3.10.2 and LibVLCSharp.WPF 3.10.2
+Authors: VideoLAN and LibVLCSharp contributors
+License: GNU Lesser General Public License, version 2.1 or later (LGPL-2.1-or-later).
+The license text is in LGPL-2.1.txt.
+
+Original, unmodified NuGet packages:
+https://www.nuget.org/packages/LibVLCSharp/3.10.2
+https://www.nuget.org/packages/LibVLCSharp.WPF/3.10.2
+
+Corresponding library source, as recorded in the package metadata:
+https://code.videolan.org/videolan/LibVLCSharp/-/tree/3082c09ca955131c705fc4767fde03e9c4a14999
+
+The managed library DLLs are separate from the application executable and may
+be replaced independently. The native VLC libraries are installed separately.
+
+MKVToolNix, FFmpeg, FFprobe, VLC and the .NET Desktop Runtime are external
+prerequisites. This Windows release does not bundle their binaries.
+
+Audio codec identification logos
+
+Dolby and DTS vector paths are from Simple Icons contributors (CC0 1.0).
+https://github.com/simple-icons/simple-icons/blob/develop/icons/dolby.svg
+https://github.com/simple-icons/simple-icons/blob/develop/icons/dts.svg
+https://creativecommons.org/publicdomain/zero/1.0/
+Both marks are rendered in a light monochrome color for readability.
+
+FLAC logo by Mike Wren and Opus logo from Xiph.Org Foundation's wiki.
+https://wiki.xiph.org/File:FLAC_Logo_Transparent.svg
+https://wiki.xiph.org/File:Opus-Logo.svg
+Distributed under Creative Commons Attribution 3.0 Unported.
+https://creativecommons.org/licenses/by/3.0/
+https://wiki.xiph.org/XiphWiki:Copyrights
+The application displays PNG renders, and renders the Opus logo in monochrome.
+
+AAC logo by Dolby Laboratories Inc., vector by Lee6597 (public domain text logo).
+https://commons.wikimedia.org/wiki/File:AAC_original_logo.svg
+MP3 logo by Moving Picture Experts Group (public domain text logo).
+https://commons.wikimedia.org/wiki/File:MP3_logo.png
+Both are rendered in monochrome for readability.
+
+Vorbis 'many fish' logo by Xiph.Org, Creative Commons Attribution 3.0 Unported.
+https://commons.wikimedia.org/wiki/File:Vorbis_many_fish_logo_2005.svg
+https://creativecommons.org/licenses/by/3.0/
+Shown as a PNG render without further modification.
+
+These logos identify the existing audio codec family. All brand names and marks
+belong to their respective owners. Their display implies no affiliation or endorsement.

@@ -1,0 +1,31 @@
+Experimental E-AC3 dependent-substream encoder
+
+For experimental E-AC3 7.1, obtain the Windows x64 ffmpeg_eac371.exe published
+by HellGauss (HG3112) in the md71 release 250410, dated April 10, 2025:
+https://github.com/HG3112/md71/releases/tag/250410
+Place ffmpeg_eac371.exe in this directory before publishing MKV Prep.
+
+Only the dependent surround-substream encoder is used by MKV Prep. The
+independent E-AC3 core is encoded with the user's standard FFmpeg installation.
+The experimental branch is used only for E-AC3 7.1 (8 channels).
+
+The upstream project releases ffmpeg_eac371 under GNU LGPL version 2.1.
+The license text and the upstream author's build instructions are in this
+directory. The complete source archive is available from the upstream project.
+
+Source release commit: 40774a1aee3ff8cf222e4007a8fa3d138f946be2
+https://github.com/HG3112/md71/tree/40774a1aee3ff8cf222e4007a8fa3d138f946be2
+https://github.com/HG3112/md71/blob/40774a1aee3ff8cf222e4007a8fa3d138f946be2/ffmpeg_eac371_source.7z
+
+SHA-256 of the upstream release md71.zip:
+42650272E8EA996B34BAC457F5FE39476CA0FEC5BB356A8441ACAFD261D430F3
+SHA-256 of the unmodified ffmpeg_eac371.exe:
+7DED49A26EF30AE9C6DA2196B2D57736580D9B65B59B734C949BED1BC8BC2CBD
+SHA-256 of ffmpeg_eac371_source.7z:
+7A9EA0E9B2D0C23AACCC6C451920671A98CC4550513950BE1327C75287FE0C86
+Git blob SHA-1 of ffmpeg_eac371_source.7z (verified against release commit):
+4d78210bf33877203e6794b9bae0f0d9de53f24d
+
+The upstream encoder is experimental. It generates an E-AC3 dependent stream
+with four surround channels, which is only usable when combined with the
+corresponding independent stream.

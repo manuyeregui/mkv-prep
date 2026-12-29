@@ -1,0 +1,363 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Shapes;
+using MkvPrep.Core;
+
+namespace MkvPrep.App;
+
+public sealed class AudioWindow : Window
+{
+    private sealed record ChannelChoice(string Label, int? Channels, bool Experimental = false)
+    {
+        public override string ToString() => Label;
+    }
+    private sealed record CodecChoice(string Codec, string Label);
+    private sealed record EncoderChoice(string Codec, string Label, bool Experimental = false, bool Available = true);
+    private sealed record BitrateChoice(string Label, int Kbps, bool Recommended);
+
+    public AudioWindow(PlannedTrack track, Toolchain? tools = null)
+    {
+        tools ??= Toolchain.Detect();
+        Title = "Generate audio track";
+        Width = 530;
+        SetResourceReference(StyleProperty, typeof(Window));
+        SizeToContent = SizeToContent.Height;
+        MaxHeight = SystemParameters.WorkArea.Height - 24;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        var panel = new StackPanel { Margin = new Thickness(24) };
+        panel.Children.Add(new TextBlock { Text = "Generate audio track", FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+        var details = new StackPanel();
+        string sourceBitrate = track.Source.Bitrate is long bitrateValue ? $" · {bitrateValue / 1000:N0} kbps" : "";
+        details.Children.Add(new TextBlock { Text = $"{track.Source.CodecLabel} · {track.Source.Channels?.ToString() ?? "?"} channels · {track.Source.Language}{sourceBitrate}", FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var explanation = new TextBlock { Text = "The generated track is encoded separately. The source audio track is preserved by default. Conventional encoding does not retain Atmos objects.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        explanation.SetResourceReference(ForegroundProperty, "Muted");
+        details.Children.Add(explanation);
+        var sourceCard = new Border { Child = details, Margin = new Thickness(0, 0, 0, 18) };
+        sourceCard.SetResourceReference(StyleProperty, "Card");
+        panel.Children.Add(sourceCard);
+
+        var codec = new ComboBox
+        {
+            IsEnabled = false,
+            SelectedValuePath = nameof(CodecChoice.Codec),
+            DisplayMemberPath = nameof(CodecChoice.Label)
+        };
+        TextSearch.SetTextPath(codec, nameof(CodecChoice.Label));
+        var encoderStyle = new Style(typeof(ComboBoxItem), TryFindResource(typeof(ComboBoxItem)) as Style);
+        encoderStyle.Setters.Add(new Setter(IsEnabledProperty, new Binding(nameof(EncoderChoice.Available))));
+        var encoder = new ComboBox
+        {
+            IsEnabled = false,
+            SelectedValuePath = nameof(EncoderChoice.Codec),
+            ItemContainerStyle = encoderStyle,
+            ItemTemplate = CreateExperimentalChoiceTemplate()
+        };
+        TextSearch.SetTextPath(encoder, nameof(EncoderChoice.Label));
+        EncoderChoice[] automaticEncoder = [new("", "Automatic")];
+        encoder.ItemsSource = automaticEncoder;
+        encoder.SelectedIndex = 0;
+        var bitrate = new ComboBox
+        {
+            IsEnabled = false,
+            SelectedValuePath = "Kbps",
+            ItemTemplate = CreateBitrateTemplate(),
+            ToolTip = "Recommended is a quality-oriented estimate based on the source codec and bitrate, output codec, channel count and sample rate. A higher rate can reduce additional encoding loss. It cannot recover detail already lost in the source. Only rates accepted by the selected encoder are offered."
+        };
+        TextSearch.SetTextPath(bitrate, nameof(BitrateChoice.Label));
+        var options = new List<ChannelChoice> { new("Preserve channels and layout", null) };
+        if (track.Source.Channels >= 1) options.Add(new("Mono (1 channel)", 1));
+        if (track.Source.Channels >= 2) options.Add(new("Stereo (2 channels)", 2));
+        if (track.Source.Channels >= 6) options.Add(new("5.1 (6 channels)", 6));
+        if (track.Source.Channels >= 8) options.Add(new("7.1 (8 channels)", 8));
+        var channels = new ComboBox
+        {
+            ItemsSource = options,
+            ItemTemplate = CreateExperimentalChoiceTemplate(),
+            SelectedItem = options.FirstOrDefault(c => c.Channels == track.AudioChannels) ?? options[0]
+        };
+        TextSearch.SetTextPath(channels, nameof(ChannelChoice.Label));
+        AddField(panel, "Output codec", codec);
+        AddField(panel, "Encoder", encoder);
+        var encoderHint = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(0, -4, 0, 12)
+        };
+        encoderHint.SetResourceReference(ForegroundProperty, "Muted");
+        panel.Children.Add(encoderHint);
+        AddField(panel, "Channel configuration", channels);
+        var experimentalWarning = new TextBlock
+        {
+            Text = "Experimental E-AC3 7.1 encoder. The generated track cannot retain Atmos objects. Verify 7.1 playback and channel mapping on your device.",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.SemiBold,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, -4, 0, 12)
+        };
+        experimentalWarning.SetResourceReference(ForegroundProperty, "ExperimentalText");
+        panel.Children.Add(experimentalWarning);
+        AddField(panel, "Output bitrate (kbps)", bitrate);
+        var status = new TextBlock { Text = "Checking audio encoders…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -4, 0, 8) };
+        status.SetResourceReference(ForegroundProperty, "Muted");
+        panel.Children.Add(status);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        actions.Children.Add(new Button { Content = "Cancel", IsCancel = true });
+        var save = new Button { Content = "Apply", IsDefault = true, IsEnabled = false };
+        save.SetResourceReference(StyleProperty, "Primary");
+        var encoders = new Dictionary<string, AudioEncoderCapabilities>();
+        var cache = new Dictionary<(AudioEncodingConfiguration Config, int Preferred), IReadOnlyList<int>>();
+        var lifetime = new CancellationTokenSource();
+        CancellationTokenSource? lookup = null;
+        int preferred = track.AudioBitrateKbps > 0 ? track.AudioBitrateKbps : 640;
+        string configurationText = "";
+        bool changingCodec = false;
+        bool supportsAtmos = ExperimentalJocEncoder.SupportsSource(track.Source);
+        string? preferredJocEncoder = AudioEncodingOptions.IsJocCodec(track.AudioCodec) ? track.AudioCodec : null;
+        EncoderChoice[] atmosEncoders = [];
+        var jocCarrier = new ChannelChoice("5.1 carrier with spatial objects", 6);
+        ChannelChoice ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
+
+        bool AtmosSelected() => codec.SelectedValue is ExperimentalJocEncoder.Codec;
+        string? SelectedCodec() => AtmosSelected()
+            ? (encoder.SelectedItem is EncoderChoice { Available: true } choice ? choice.Codec : null)
+            : codec.SelectedValue as string;
+
+        async Task ChangeCodecAsync()
+        {
+            bool joc = AtmosSelected();
+            changingCodec = true;
+            encoder.ItemsSource = joc ? atmosEncoders : automaticEncoder;
+            encoder.SelectedItem = joc
+                ? atmosEncoders.FirstOrDefault(choice => choice.Codec == preferredJocEncoder) ??
+                    atmosEncoders.FirstOrDefault(choice => choice.Available)
+                : automaticEncoder[0];
+            encoder.IsEnabled = joc;
+            string? diagnostic = joc ? AudioEncodingOptions.JocEncoderError(DolbyEncodingEngine.Codec, tools) : null;
+            encoderHint.Text = diagnostic ?? "";
+            encoderHint.Visibility = diagnostic is null ? Visibility.Collapsed : Visibility.Visible;
+            if (joc && channels.IsEnabled)
+            {
+                ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
+                channels.ItemsSource = new[] { jocCarrier };
+                channels.SelectedItem = jocCarrier;
+            }
+            else if (!joc)
+            {
+                if (channels.IsEnabled)
+                    ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
+                var choices = options.Select(choice => choice with
+                {
+                    Experimental = AudioEncodingOptions.RequiresExperimentalEncoder(track.Source, SelectedCodec() ?? "", choice.Channels)
+                }).ToArray();
+                channels.ItemsSource = choices;
+                channels.SelectedItem = choices.First(choice => choice.Channels == ordinaryChannels.Channels);
+            }
+            channels.IsEnabled = !joc;
+            changingCodec = false;
+            await RefreshBitrates();
+        }
+
+        async Task RefreshBitrates()
+        {
+            lookup?.Cancel();
+            bitrate.ItemsSource = null;
+            bitrate.IsEnabled = save.IsEnabled = false;
+            configurationText = "";
+            experimentalWarning.Visibility = Visibility.Collapsed;
+            if (SelectedCodec() is not string selectedCodec || channels.SelectedItem is not ChannelChoice choice)
+            {
+                status.Text = AtmosSelected() ? "Choose an available Atmos encoder." : "Choose an available codec.";
+                status.SetResourceReference(ForegroundProperty, "Muted");
+                return;
+            }
+            bool experimentalJoc = selectedCodec == ExperimentalJocEncoder.Codec;
+            if (experimentalJoc || AudioEncodingOptions.RequiresExperimentalEncoder(track.Source, selectedCodec, choice.Channels))
+            {
+                experimentalWarning.Text = experimentalJoc ? ExperimentalJocEncoder.Warning :
+                    "Experimental E-AC3 7.1 encoder. The generated track cannot retain Atmos objects. Verify 7.1 playback and channel mapping on your device.";
+                experimentalWarning.Visibility = Visibility.Visible;
+            }
+            using var currentLookup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            lookup = currentLookup;
+            var token = currentLookup.Token;
+            try
+            {
+                var config = AudioEncodingOptions.Resolve(track.Source, selectedCodec, choice.Channels, encoders[selectedCodec]);
+                status.SetResourceReference(ForegroundProperty, "Muted");
+                status.Text = "Checking available bitrates for this configuration…";
+                var key = (config, config.IsExperimental ? 0 : preferred);
+                if (!cache.TryGetValue(key, out var available))
+                {
+                    available = await AudioEncodingOptions.ProbeBitratesAsync(tools, config,
+                        AudioEncodingOptions.CandidateBitrates(config, preferred), token);
+                    token.ThrowIfCancellationRequested();
+                    cache[key] = available;
+                }
+                if (token.IsCancellationRequested) return;
+                int? recommended = AudioEncodingOptions.RecommendedBitrate(track.Source, config, available);
+                bitrate.ItemsSource = available.Select(rate => new BitrateChoice(rate == 0 ? "Automatic (lossless codec)" : rate.ToString(), rate, rate == recommended)).ToArray();
+                bitrate.SelectedValue = selectedCodec == "flac" && available.Contains(0) ? 0
+                    : config.UsesDolbyEncodingEngine && track.AudioCodec != selectedCodec ? recommended
+                    : available.Contains(preferred) ? preferred
+                    : config.IsExperimental || config.IsJoc ? recommended : null;
+                bitrate.IsEnabled = available.Count > 0 && selectedCodec != "flac";
+                configurationText = config.SourceSampleRate == config.SampleRate
+                    ? $"{config.SampleRate:N0} Hz · {config.Layout}"
+                    : $"Generated track will be resampled: {config.SourceSampleRate:N0} → {config.SampleRate:N0} Hz · {config.Layout}";
+                string noAcceptedRates = config.IsExperimental
+                    ? "The experimental E-AC3 7.1 encoder did not pass the bitrate tests."
+                    : "No bitrate is available for this encoder and configuration.";
+                status.Text = available.Count == 0 ? noAcceptedRates
+                    : bitrate.SelectedItem is null ? $"{configurationText}. Choose an available bitrate."
+                    : configurationText;
+                if (available.Count == 0 || bitrate.SelectedItem is null)
+                    status.SetResourceReference(ForegroundProperty, config.IsExperimental || experimentalJoc ? "ExperimentalText" : "Warning");
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                if (token.IsCancellationRequested) return;
+                status.SetResourceReference(ForegroundProperty, experimentalWarning.Visibility == Visibility.Visible ? "ExperimentalText" : "Warning");
+                status.Text = exception.Message;
+            }
+            finally
+            {
+                if (ReferenceEquals(lookup, currentLookup)) lookup = null;
+            }
+        }
+
+        Loaded += async (_, _) =>
+        {
+            try
+            {
+                var queries = AudioEncodingOptions.SupportedCodecs.Where(candidate => !AudioEncodingOptions.IsJocCodec(candidate) ||
+                    ExperimentalJocEncoder.SupportsSource(track.Source)).Select(async candidate =>
+                {
+                    try { return await AudioEncodingOptions.ReadEncoderAsync(tools, candidate, lifetime.Token); }
+                    catch (InvalidOperationException) { return null; }
+                });
+                foreach (var capability in await Task.WhenAll(queries))
+                    if (capability is not null) encoders[capability.Codec] = capability;
+                if (lifetime.IsCancellationRequested) return;
+                if (encoders.Count == 0 && !supportsAtmos) throw new InvalidOperationException("No supported audio encoders are available.");
+                atmosEncoders =
+                [
+                    new(DolbyEncodingEngine.Codec, DolbyEncodingEngine.Name, Available: encoders.ContainsKey(DolbyEncodingEngine.Codec)),
+                    new(ExperimentalJocEncoder.Codec, "JOCForge", Experimental: true, Available: encoders.ContainsKey(ExperimentalJocEncoder.Codec))
+                ];
+                var outputChoices = encoders.Keys.Where(key => !AudioEncodingOptions.IsJocCodec(key))
+                    .Select(key => new CodecChoice(key, CodecDisplay.Name(key))).ToList();
+                if (supportsAtmos) outputChoices.Add(new(ExperimentalJocEncoder.Codec, ExperimentalJocEncoder.Label));
+                codec.ItemsSource = outputChoices;
+                codec.SelectedValue = preferredJocEncoder is not null ? ExperimentalJocEncoder.Codec : track.AudioCodec;
+                codec.IsEnabled = true;
+                codec.SelectionChanged += async (_, _) => await ChangeCodecAsync();
+                channels.SelectionChanged += async (_, _) => { if (!changingCodec) await RefreshBitrates(); };
+                encoder.SelectionChanged += async (_, _) =>
+                {
+                    if (changingCodec || !AtmosSelected()) return;
+                    preferredJocEncoder = SelectedCodec();
+                    await RefreshBitrates();
+                };
+                await ChangeCodecAsync();
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (Exception exception)
+            {
+                status.SetResourceReference(ForegroundProperty, "Warning");
+                status.Text = exception.Message;
+            }
+        };
+        Closed += (_, _) => lifetime.Cancel();
+        bitrate.SelectionChanged += (_, _) =>
+        {
+            if (bitrate.SelectedValue is int selected)
+            {
+                if (selected > 0) preferred = selected;
+                if (!string.IsNullOrEmpty(configurationText))
+                {
+                    status.Text = configurationText;
+                    status.SetResourceReference(ForegroundProperty, "Muted");
+                }
+                save.IsEnabled = true;
+            }
+            else save.IsEnabled = false;
+        };
+        save.Click += (_, _) =>
+        {
+            if (SelectedCodec() is not string selectedCodec || bitrate.SelectedValue is not int kbps)
+            {
+                MessageBox.Show(this, "Choose a valid bitrate for the selected codec."); return;
+            }
+            if (channels.SelectedItem is not ChannelChoice choice || track.Source.Channels is null)
+            {
+                MessageBox.Show(this, "Choose a supported channel configuration."); return;
+            }
+            if (!AudioEncodingOptions.IsJocCodec(selectedCodec) && choice.Channels < track.Source.Channels &&
+                MessageBox.Show(this, $"Generate the track with {choice.Channels} channels from {track.Source.Channels}?", "Downmix channels", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            track.AudioCodec = selectedCodec;
+            track.AudioBitrateKbps = kbps;
+            track.AudioChannels = choice.Channels;
+            DialogResult = true;
+        };
+        actions.Children.Add(save); panel.Children.Add(actions);
+        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private static void AddField(Panel panel, string label, Control field)
+    {
+        panel.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        field.Margin = new Thickness(0, 0, 0, 12); panel.Children.Add(field);
+    }
+
+    private static DataTemplate CreateBitrateTemplate()
+    {
+        var row = new FrameworkElementFactory(typeof(DockPanel));
+        var recommended = new FrameworkElementFactory(typeof(TextBlock));
+        recommended.SetValue(DockPanel.DockProperty, Dock.Right);
+        recommended.SetValue(FrameworkElement.MarginProperty, new Thickness(16, 0, 0, 0));
+        recommended.SetValue(TextBlock.TextProperty, "Recommended");
+        recommended.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+        recommended.SetResourceReference(TextBlock.ForegroundProperty, "GeneratedBadgeText");
+        recommended.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(BitrateChoice.Recommended))
+        {
+            Converter = new BooleanToVisibilityConverter()
+        });
+        row.AppendChild(recommended);
+
+        var value = new FrameworkElementFactory(typeof(TextBlock));
+        value.SetBinding(TextBlock.TextProperty, new Binding(nameof(BitrateChoice.Label)));
+        row.AppendChild(value);
+        return new DataTemplate(typeof(BitrateChoice)) { VisualTree = row };
+    }
+
+    private static DataTemplate CreateExperimentalChoiceTemplate()
+    {
+        var row = new FrameworkElementFactory(typeof(DockPanel));
+        var badge = new FrameworkElementFactory(typeof(StackPanel));
+        badge.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        badge.SetValue(DockPanel.DockProperty, Dock.Right);
+        badge.SetValue(FrameworkElement.MarginProperty, new Thickness(16, 0, 0, 0));
+        badge.SetBinding(UIElement.VisibilityProperty, new Binding(nameof(EncoderChoice.Experimental))
+        {
+            Converter = new BooleanToVisibilityConverter()
+        });
+
+        var icon = new FrameworkElementFactory(typeof(Path));
+        icon.SetResourceReference(FrameworkElement.StyleProperty, "ExperimentalIcon");
+        badge.AppendChild(icon);
+
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetValue(TextBlock.TextProperty, "Experimental");
+        text.SetValue(TextBlock.FontWeightProperty, FontWeights.SemiBold);
+        text.SetResourceReference(TextBlock.ForegroundProperty, "ExperimentalText");
+        badge.AppendChild(text);
+        row.AppendChild(badge);
+
+        var label = new FrameworkElementFactory(typeof(TextBlock));
+        label.SetBinding(TextBlock.TextProperty, new Binding(nameof(CodecChoice.Label)));
+        row.AppendChild(label);
+        return new DataTemplate { VisualTree = row };
+    }
+}

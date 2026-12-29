@@ -1,0 +1,159 @@
+<Window x:Class="MkvPrep.App.ProfileWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Device profiles" SizeToContent="Manual" Width="920" Height="740"
+        MinWidth="760" MinHeight="560" WindowStartupLocation="CenterOwner"
+        Style="{StaticResource {x:Type Window}}">
+    <Grid Margin="28,24,28,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,20">
+            <TextBlock Text="Device profiles" FontSize="25" FontWeight="SemiBold"/>
+            <TextBlock Text="Configure each device's known capabilities. Empty fields are treated as unknown."
+                       Style="{StaticResource Hint}" Margin="0,6,0,0"/>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="200"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Style="{StaticResource Card}" Padding="12" Margin="0,0,14,0">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="Saved profiles" Style="{StaticResource Section}" Margin="6,4,0,12"/>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                        <Button Click="New_Click" Margin="0,0,0,6" AutomationProperties.Name="New profile">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Style="{StaticResource StatusIcon}" Data="{StaticResource PlusIcon}"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Margin="0,0,6,0"/>
+                                <TextBlock Text="New profile" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button Content="Duplicate" Click="Duplicate_Click" Margin="0,0,4,0" Padding="6"/>
+                            <Button Grid.Column="1" Content="Delete" Click="Delete_Click" Margin="4,0,0,0" Padding="6"/>
+                        </Grid>
+                    </StackPanel>
+                    <Grid>
+                        <ListBox x:Name="ProfileList" SelectionChanged="ProfileList_SelectionChanged"
+                                 DisplayMemberPath="Name" Background="Transparent" BorderThickness="0" Padding="0"/>
+                        <TextBlock Text="No profiles yet." Margin="6,8,6,0" VerticalAlignment="Top" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Items.Count, ElementName=ProfileList}" Value="0">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                </DockPanel>
+            </Border>
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="22,20,15,18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="Editor" IsEnabled="False">
+                        <TextBlock Text="Device name" Style="{StaticResource Section}"/>
+                        <TextBox x:Name="NameBox" Margin="0,6,0,22"/>
+                        <TextBlock Text="Supported formats" Style="{StaticResource Section}"/>
+                        <TextBlock Text="Separate codes with commas. Common formats:"
+                                   Style="{StaticResource Hint}" Margin="0,4,0,10"/>
+                        <TextBlock Text="Video (h264, hevc, av1)"/>
+                        <TextBox x:Name="VideoBox" Margin="0,6,0,12"/>
+                        <TextBlock Text="Audio (ac3, eac3, aac, flac, dts, truehd)"/>
+                        <TextBox x:Name="AudioBox" Margin="0,6,0,12"/>
+                        <TextBlock Text="Subtitles (srt, pgs, ass)"/>
+                        <TextBox x:Name="SubtitleBox" Margin="0,6,0,20"/>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,20"/>
+                        <TextBlock Text="Preferred languages" Style="{StaticResource Section}"/>
+                        <TextBlock Text="Comma-separated (es, es-419, en, fr...)." Style="{StaticResource Hint}" Margin="0,4,0,10"/>
+                        <TextBlock Text="Audio"/>
+                        <TextBox x:Name="AudioLanguageBox" Margin="0,6,0,12"/>
+                        <TextBlock Text="Subtitles"/>
+                        <TextBox x:Name="SubtitleLanguageBox" Margin="0,6,0,20"/>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,20"/>
+                        <TextBlock Text="HDR" Style="{StaticResource Section}" Margin="0,0,0,10"/>
+                        <Grid Margin="0,0,0,20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,10,0">
+                                <TextBlock Text="HDR10"/>
+                                <ComboBox x:Name="Hdr10Box" Margin="0,6,0,0">
+                                    <ComboBoxItem Content="Unknown"/>
+                                    <ComboBoxItem Content="Supported"/>
+                                    <ComboBoxItem Content="Unsupported"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                <TextBlock Text="HDR10+"/>
+                                <ComboBox x:Name="Hdr10PlusBox" Margin="0,6,0,0">
+                                    <ComboBoxItem Content="Unknown"/>
+                                    <ComboBoxItem Content="Supported"/>
+                                    <ComboBoxItem Content="Unsupported"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Dolby Vision"/>
+                                <ComboBox x:Name="DolbyVisionBox" Margin="0,6,0,0">
+                                    <ComboBoxItem Content="Unknown"/>
+                                    <ComboBoxItem Content="Supported"/>
+                                    <ComboBoxItem Content="Unsupported"/>
+                                </ComboBox>
+                            </StackPanel>
+                        </Grid>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,20"/>
+                        <TextBlock Text="Preferred compatibility audio" Style="{StaticResource Section}" Margin="0,0,0,10"/>
+                        <TextBlock Text="Codec"/>
+                        <ComboBox x:Name="DerivedCodecBox" Margin="0,6,0,12">
+                            <ComboBoxItem Content="Unspecified"/>
+                            <ComboBoxItem Content="E-AC3" Tag="eac3"/>
+                            <ComboBoxItem Content="AC3" Tag="ac3"/>
+                            <ComboBoxItem Content="AAC" Tag="aac"/>
+                            <ComboBoxItem Content="Opus" Tag="opus"/>
+                            <ComboBoxItem Content="MP3" Tag="mp3"/>
+                            <ComboBoxItem Content="FLAC (lossless)" Tag="flac"/>
+                        </ComboBox>
+                        <TextBlock Text="Bitrate in kbps (optional; FLAC is automatic)"/>
+                        <TextBox x:Name="DerivedBitrateBox" Margin="0,6,0,12"/>
+                        <TextBlock Text="Channels"/>
+                        <ComboBox x:Name="DerivedChannelsBox" Margin="0,6,0,3">
+                            <ComboBoxItem Content="Unspecified / preserve source"/>
+                            <ComboBoxItem Content="1 (mono)"/>
+                            <ComboBoxItem Content="2 (stereo)"/>
+                            <ComboBoxItem Content="3"/>
+                            <ComboBoxItem Content="4"/>
+                            <ComboBoxItem Content="5"/>
+                            <ComboBoxItem Content="6 (5.1)"/>
+                            <ComboBoxItem Content="7"/>
+                            <ComboBoxItem Content="8 (7.1)"/>
+                        </ComboBox>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+        <Grid Grid.Row="2" Margin="0,18,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="Compatibility also depends on the device and connection." Style="{StaticResource Hint}"
+                       VerticalAlignment="Center" MaxWidth="300" HorizontalAlignment="Left" Margin="0,0,18,0"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
+                <Button Content="Save without selecting" Click="NoProfile_Click" Margin="0,0,8,0"/>
+                <Button Content="Save and use" Click="Save_Click" Style="{StaticResource Primary}" Padding="16,7" Margin="0" IsDefault="True"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

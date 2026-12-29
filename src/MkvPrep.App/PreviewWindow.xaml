@@ -1,0 +1,106 @@
+<Window x:Class="MkvPrep.App.PreviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
+        xmlns:core="clr-namespace:MkvPrep.Core;assembly=MkvPrep.Core"
+        Title="Preview and synchronization" Width="1180" Height="780" MinWidth="880" MinHeight="600"
+        WindowStartupLocation="CenterOwner" Loaded="Window_Loaded" Closed="Window_Closed"
+        Style="{StaticResource {x:Type Window}}">
+    <Window.Resources>
+        <Geometry x:Key="PlayIcon">M5 3 Q5 2 6.2 2.6 L20 10.9 Q21.6 12 20 13.1 L6.2 21.4 Q5 22 5 21 Z</Geometry>
+        <Geometry x:Key="PauseIcon">M5 3 H9 V21 H5 Z M15 3 H19 V21 H15 Z</Geometry>
+        <DataTemplate x:Key="PreviewTrackTemplate">
+            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}" Margin="5,1"/>
+        </DataTemplate>
+    </Window.Resources>
+    <Grid Margin="24,20,24,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,16">
+            <TextBlock Text="Preview and synchronization" FontSize="25" FontWeight="SemiBold"/>
+            <TextBlock x:Name="SourceLabel" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/>
+        </StackPanel>
+        <Border Grid.Row="1" Background="Black" BorderBrush="{StaticResource Line}" BorderThickness="1">
+            <vlc:VideoView x:Name="Video" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+        </Border>
+        <Border Grid.Row="2" Style="{StaticResource Card}" Padding="18,15,18,16" Margin="0,12,0,0">
+            <StackPanel x:Name="ControlsPanel">
+                <Grid Margin="0,0,0,15">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="PlayButton" Click="Play_Click" Style="{StaticResource IconButton}" Margin="0"
+                            AutomationProperties.Name="Play" ToolTip="Play">
+                        <Path x:Name="PlayGlyph" Style="{StaticResource StatusIcon}" Data="{StaticResource PlayIcon}" Fill="{StaticResource Ink}"/>
+                    </Button>
+                    <Slider Grid.Column="1" x:Name="PositionSlider" Minimum="0" Maximum="1" Margin="16,0"
+                            IsMoveToPointEnabled="True" ValueChanged="PositionSlider_ValueChanged"
+                            VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" x:Name="TimeLabel" Text="00:00:00 / 00:00:00" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Center" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width=".9*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="1.1*"/>
+                        <ColumnDefinition Width="100"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,10,0" x:Name="VideoChoicePanel">
+                        <TextBlock Text="Video" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="VideoBox" ItemTemplate="{StaticResource PreviewTrackTemplate}" Margin="0,6,0,0"
+                                  ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}" SelectionChanged="VideoBox_SelectionChanged"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                        <TextBlock Text="Audio" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="AudioBox" ItemTemplate="{StaticResource PreviewTrackTemplate}" Margin="0,6,0,0"
+                                  ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}" SelectionChanged="AudioBox_SelectionChanged"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Margin="0,0,10,0">
+                        <TextBlock Text="Subtitles" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="SpuBox" ItemTemplate="{StaticResource PreviewTrackTemplate}" Margin="0,6,0,0"
+                                  ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}" SelectionChanged="SpuBox_SelectionChanged"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="3" Margin="0,0,12,0">
+                        <TextBlock Text="Volume" FontWeight="SemiBold"/>
+                        <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" Value="75" ValueChanged="Volume_ValueChanged" Margin="0,6,0,0" Height="35" IsMoveToPointEnabled="True"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="4" x:Name="DelayControls" IsEnabled="False">
+                        <TextBlock Text="Subtitle delay (ms)" FontWeight="SemiBold"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Button Content="−100" ToolTip="Move subtitles 100 ms earlier" Click="Decrease_Click" Margin="0" Padding="7,5" MinWidth="45"/>
+                            <TextBox x:Name="DelayBox" Width="78" Text="0" TextChanged="DelayBox_TextChanged" Margin="5,0" HorizontalContentAlignment="Center"/>
+                            <Button Content="+100" ToolTip="Move subtitles 100 ms later" Click="Increase_Click" Margin="0" Padding="7,5" MinWidth="45"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" x:Name="ApplyButton" Content="Apply" IsEnabled="False" Click="Apply_Click"
+                            Margin="12,0,0,0" MinWidth="104" VerticalAlignment="Bottom">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource Primary}">
+                                <Style.Triggers>
+                                    <Trigger Property="IsEnabled" Value="False">
+                                        <Setter Property="Background" Value="{StaticResource Raised}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+                                        <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+                                    </Trigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="Positive delay = appears later" Style="{StaticResource Hint}"/>
+                        <TextBlock x:Name="StatusLabel" Text="Loading player…" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
