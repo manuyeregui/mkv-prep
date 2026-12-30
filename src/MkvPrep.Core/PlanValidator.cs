@@ -14,18 +14,33 @@ public static class PlanValidator
         var errors = new List<string>();
         var warnings = new List<string>();
         var included = plan.Tracks.Where(t => t.Include).ToList();
-        double estimatedBytes = Math.Max(0, plan.Source.SizeBytes);
         var unchanged = ProcessingService.IsUnchanged(plan);
+        double estimatedBytes = plan.ExportTrack ? 0 : Math.Max(0, plan.Source.SizeBytes);
+        string? outputExtension = ".mkv";
+        if (plan.ExportTrack)
+        {
+            if (included.Count != 1 || plan.KeepAttachments || plan.KeepChapters || plan.KeepTags)
+                errors.Add("A track export must contain exactly one track and no container metadata.");
+            var track = included.Count == 1 ? included[0] : null;
+            outputExtension = track is null ? null : TrackExportFormats.Extension(track);
+            if (outputExtension is null) errors.Add("This track cannot be exported in the selected format.");
+            if (plan.Verification != VerificationMode.None)
+                errors.Add("Track export uses the extractor's result instead of MKV verification.");
+            if (track is { Origin: TrackOrigin.Original } && File.Exists(track.SourcePath))
+                estimatedBytes = track.Source.PayloadSizeBytes ?? new FileInfo(track.SourcePath).Length;
+            if (track is { Kind: TrackKind.Subtitles, DelayMs: not 0 } && TrackExportFormats.IsMatroska(track.SourcePath)) estimatedBytes *= 2;
+        }
         var externalInputs = plan.Tracks.Where(t => t.Origin == TrackOrigin.ImportedTrack).ToArray();
         foreach (string path in included.Where(t => t.Origin == TrackOrigin.ImportedTrack).Select(t => t.Source.Path).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            if (File.Exists(path)) estimatedBytes += new FileInfo(path).Length;
+            if (File.Exists(path))
+                estimatedBytes += new FileInfo(path).Length * (plan.ExportTrack && !TrackExportFormats.IsMatroska(path) ? 2d : 1d);
             else errors.Add($"Input file is no longer available: {path}");
         }
 
         if (!File.Exists(plan.Source.Path)) errors.Add("The source MKV is no longer available.");
         if (included.Count == 0) errors.Add("Select at least one track to keep or generate.");
-        if (included.All(t => t.Kind != TrackKind.Video))
+        if (!plan.ExportTrack && included.All(t => t.Kind != TrackKind.Video))
             warnings.Add("The plan retains no video tracks.");
 
         try
@@ -33,8 +48,8 @@ public static class PlanValidator
             if (string.IsNullOrWhiteSpace(plan.DestinationPath))
                 throw new ArgumentException("Choose a destination.");
             var destination = Path.GetFullPath(plan.DestinationPath);
-            if (!Path.GetExtension(destination).Equals(".mkv", StringComparison.OrdinalIgnoreCase))
-                errors.Add("The destination must have the .mkv extension.");
+            if (outputExtension is not null && !Path.GetExtension(destination).Equals(outputExtension, StringComparison.OrdinalIgnoreCase))
+                errors.Add($"The destination must have the {outputExtension} extension.");
             if (string.Equals(Path.GetFullPath(plan.Source.Path), destination, StringComparison.OrdinalIgnoreCase))
                 errors.Add("The destination must differ from the source.");
             if (File.Exists(destination) || Directory.Exists(destination))
@@ -54,7 +69,7 @@ public static class PlanValidator
         {
             bool retainedLanguage = (track.Origin is TrackOrigin.Original or TrackOrigin.ImportedTrack) &&
                 string.Equals(track.Language, track.Source.Language, StringComparison.OrdinalIgnoreCase);
-            if (!unchanged && !retainedLanguage && !Languages.IsWellFormedTag(track.Language))
+            if (!plan.ExportTrack && !unchanged && !retainedLanguage && !Languages.IsWellFormedTag(track.Language))
                 errors.Add($"Invalid language in track {track.Source.MkvId}. Use an ISO or BCP 47 tag.");
             if (track.Origin == TrackOrigin.Original && !plan.Source.Tracks.Any(t => SameTrack(t, track.Source)) ||
                 track.Origin == TrackOrigin.DerivedAudio && !plan.Source.Tracks.Any(t => SameTrack(t, track.Source)) && !externalInputs.Any(t => SameTrack(t.Source, track.Source)))

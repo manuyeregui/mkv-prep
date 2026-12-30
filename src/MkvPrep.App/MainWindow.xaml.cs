@@ -398,7 +398,7 @@ public partial class MainWindow : Window
     private async void ImportTracks(object sender, RoutedEventArgs e)
     {
         if (source is null) { PromptSource(); return; }
-        var dialog = new OpenFileDialog { Filter = "Media files|*.mkv;*.mka;*.mks;*.mp4;*.mov;*.avi;*.webm;*.ts;*.m2ts;*.h264;*.h265;*.hevc;*.srt;*.ass;*.ssa;*.sup;*.vtt;*.sub;*.idx;*.aac;*.m4a;*.ac3;*.eac3;*.ec3;*.dts;*.flac;*.mp3;*.wav;*.ogg;*.opus|All files (*.*)|*.*", Multiselect = true, Title = "Import tracks" };
+        var dialog = new OpenFileDialog { Filter = "Media files|*.mkv;*.mka;*.mks;*.mp4;*.mov;*.avi;*.webm;*.ts;*.m2ts;*.h264;*.h265;*.hevc;*.srt;*.ass;*.ssa;*.sup;*.vtt;*.sub;*.idx;*.aac;*.m4a;*.ac3;*.eac3;*.ec3;*.dts;*.flac;*.mp3;*.wav;*.ogg;*.opus;*.thd;*.mlp;*.mp2;*.caf;*.ivf|All files (*.*)|*.*", Multiselect = true, Title = "Import file" };
         if (dialog.ShowDialog(this) == true) await ImportAsync(dialog.FileNames);
     }
 
@@ -463,10 +463,26 @@ public partial class MainWindow : Window
 
     private void GenerateAudio(object sender, RoutedEventArgs e)
     {
-        if (TracksGrid.SelectedItem is not PlannedTrack { Kind: TrackKind.Audio } original || original.Origin == TrackOrigin.DerivedAudio)
+        if (!CommitTrackEdits()) return;
+        var candidates = tracks.Where(IsAudioSource).ToArray();
+        if (candidates.Length == 0) return;
+        var selected = TracksGrid.SelectedItem as PlannedTrack;
+        if (selected is { Origin: TrackOrigin.DerivedAudio } generated)
+            selected = candidates.FirstOrDefault(track => track.DisplayId == generated.GeneratedFromDisplayId && track.Source == generated.Source)
+                ?? candidates.FirstOrDefault(track => track.Source == generated.Source);
+        var dialog = new AudioWindow(candidates, selected, CreateGeneratedTrack, tools) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.GeneratedTrack is { } derived && dialog.SelectedSource is { } original)
         {
-            MessageBox.Show(this, "Select an audio track from an input file.", "Generate audio"); return;
+            AddTrack(derived, tracks.IndexOf(original) + 1);
+            TracksGrid.SelectedItem = derived;
+            UpdateCompatibility();
         }
+    }
+
+    private static bool IsAudioSource(PlannedTrack track) => track.Kind == TrackKind.Audio && track.Origin != TrackOrigin.DerivedAudio;
+
+    private PlannedTrack CreateGeneratedTrack(PlannedTrack original)
+    {
         var derived = PlannedTrack.Derived(original.Source);
         derived.GeneratedFromDisplayId = original.DisplayId ?? original.MkvId;
         derived.Language = original.Language;
@@ -476,10 +492,57 @@ public partial class MainWindow : Window
             derived.AudioBitrateKbps = profile.PreferredAudioBitrateKbps ?? derived.AudioBitrateKbps;
             derived.AudioChannels = profile.PreferredAudioChannels;
         }
-        if (new AudioWindow(derived, tools) { Owner = this }.ShowDialog() != true) return;
-        AddTrack(derived, tracks.IndexOf(original) + 1);
-        TracksGrid.SelectedItem = derived;
-        UpdateCompatibility();
+        return derived;
+    }
+
+    private void OpenTrackMenu(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not DataGridRow { Item: PlannedTrack track, ContextMenu: { } menu } || inspecting || !CommitTrackEdits())
+        {
+            e.Handled = true;
+            return;
+        }
+        TracksGrid.SelectedItem = track;
+        menu.SetResourceReference(BackgroundProperty, "Surface");
+        menu.SetResourceReference(ForegroundProperty, "Ink");
+        menu.Items.Clear();
+        Add("Generate audio track…", GenerateAudio, track.Kind == TrackKind.Audio && tracks.Any(IsAudioSource));
+        Add("Edit…", EditAudio, track.Origin == TrackOrigin.DerivedAudio);
+        Add("Export track…", ExportTrack, TrackExportFormats.Extension(track) is not null);
+        Add("Export Atmos master…", ExportAtmosMaster, track.Origin != TrackOrigin.DerivedAudio &&
+            AtmosMasterExporter.IsAvailable && AtmosMasterExporter.SupportsSource(track.Source));
+        menu.Items.Add(new Separator());
+        Add("Move up", MoveUp, CanMoveTrack(-1));
+        Add("Move down", MoveDown, CanMoveTrack(1));
+
+        void Add(string header, RoutedEventHandler handler, bool enabled)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = enabled };
+            item.Click += handler;
+            menu.Items.Add(item);
+        }
+    }
+
+    private async void ExportTrack(object sender, RoutedEventArgs e)
+    {
+        if (source is not { } projectSource || TracksGrid.SelectedItem is not PlannedTrack selected || !CommitTrackEdits() ||
+            TrackExportFormats.Extension(selected) is not { } extension) return;
+
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export track", AddExtension = true, OverwritePrompt = false,
+            FileName = $"{Path.GetFileNameWithoutExtension(selected.SourceFileName)} - track {selected.DisplayId ?? selected.MkvId}",
+            InitialDirectory = Path.GetDirectoryName(selected.SourcePath),
+            DefaultExt = extension,
+            Filter = $"Track file (*{extension})|*{extension}"
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        var track = selected.Snapshot();
+        track.Include = true;
+        var plan = new OutputPlan(projectSource, [track], dialog.FileName, KeepChapters: false, KeepAttachments: false, KeepTags: false,
+            Verification: VerificationMode.None) { ExportTrack = true };
+        if (ValidateForQueue(plan) is not null) await QueuePlanAsync(plan);
     }
 
     private void ExportAtmosMaster(object sender, RoutedEventArgs e)
@@ -623,10 +686,7 @@ public partial class MainWindow : Window
     private void UpdateTrackDetails()
     {
         if (TrackDetails is null || TrackCompatibility is null) return;
-        if (EditAudioButton is not null) EditAudioButton.IsEnabled = TracksGrid.SelectedItem is PlannedTrack { Origin: TrackOrigin.DerivedAudio };
-        if (ExportAtmosMasterButton is not null)
-            ExportAtmosMasterButton.IsEnabled = TracksGrid.SelectedItem is PlannedTrack selected && selected.Origin != TrackOrigin.DerivedAudio &&
-                AtmosMasterExporter.SupportsSource(selected.Source) && AtmosMasterExporter.IsAvailable;
+        UpdateTrackButtons();
         if (TracksGrid.SelectedItem is not PlannedTrack track)
         {
             TrackDetails.Text = "Select a track to view its technical details."; TrackCompatibility.Text = ""; return;
@@ -650,18 +710,27 @@ public partial class MainWindow : Window
 
     private void MoveUp(object sender, RoutedEventArgs e) => MoveTrack(-1);
     private void MoveDown(object sender, RoutedEventArgs e) => MoveTrack(1);
-    private void MoveTrack(int delta)
+    private bool CanMoveTrack(int delta)
     {
-        int index = TracksGrid.SelectedIndex;
-        if (index >= 0 && index + delta >= 0 && index + delta < tracks.Count && tracks[index].Kind == tracks[index + delta].Kind)
-        {
-            var chosen = tracks[index]; tracks.Move(index, index + delta); TracksGrid.SelectedItem = chosen;
-        }
+        int index = TracksGrid.SelectedIndex, destination = index + delta;
+        return index >= 0 && destination >= 0 && destination < tracks.Count && tracks[index].Kind == tracks[destination].Kind;
     }
 
-    private void RestoreTrack(object sender, RoutedEventArgs e)
+    private void MoveTrack(int delta)
     {
-        if (TracksGrid.SelectedItem is PlannedTrack track) track.Restore();
+        if (!CanMoveTrack(delta)) return;
+        int index = TracksGrid.SelectedIndex;
+        var chosen = tracks[index]; tracks.Move(index, index + delta); TracksGrid.SelectedItem = chosen;
+    }
+
+    private void RestoreAllTracks(object sender, RoutedEventArgs e)
+    {
+        if (tracks.Count == 0 || !CommitTrackEdits() || MessageBox.Show(this,
+            "Restore the default settings for every track in this project? All tracks will be included, and their names, languages, flags, delays, and generated audio settings will be reset.",
+            "Restore all tracks", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        foreach (var track in tracks) track.Restore();
+        RefreshIncludeAll();
+        UpdateCompatibility();
     }
 
     private void ReloadProfiles(Guid? selected)
@@ -752,6 +821,12 @@ public partial class MainWindow : Window
         var plan = new OutputPlan(source, tracks.ToArray(), DestinationBox.Text.Trim(), KeepChapters.IsChecked == true,
             KeepAttachments.IsChecked == true, KeepTags.IsChecked == true,
             SelectedVerification).Snapshot();
+        var validation = ValidateForQueue(plan);
+        return validation is not null && ShowPlan(plan, validation, true) ? plan : null;
+    }
+
+    private PlanValidation? ValidateForQueue(OutputPlan plan)
+    {
         var validation = ProcessingService.ValidateForLiveExecution(plan, tools);
         if (!validation.IsValid)
         {
@@ -763,7 +838,7 @@ public partial class MainWindow : Window
             MessageBox.Show(this, "A running or pending job already uses this output path. Choose a different destination.", "Review plan", MessageBoxButton.OK, MessageBoxImage.Warning);
             return null;
         }
-        return ShowPlan(plan, validation, true) ? plan : null;
+        return validation;
     }
 
     private bool ShowPlan(OutputPlan plan, PlanValidation validation, bool confirm)
@@ -835,7 +910,11 @@ public partial class MainWindow : Window
     private async void ProcessOrQueue(object sender, RoutedEventArgs e)
     {
         var plan = ConfirmPlan();
-        if (plan is null) return;
+        if (plan is not null) await QueuePlanAsync(plan);
+    }
+
+    private async Task QueuePlanAsync(OutputPlan plan)
+    {
         var job = new QueueJob(plan); jobs.Add(job);
         UpdateQueueButtons();
         if (running) return;
@@ -910,7 +989,8 @@ public partial class MainWindow : Window
             {
                 var result = await processor.RunAsync(job.Plan, progress, cancellation.Token, executionControl);
                 job.Log = string.Join(Environment.NewLine, result.Log);
-                job.State = result.Verified ? "Completed / verified" : result.QuickCheck ? "Completed / quick check" :
+                job.State = job.Plan.ExportTrack ? "Completed / exported" :
+                    result.Verified ? "Completed / verified" : result.QuickCheck ? "Completed / quick check" :
                     result.VerificationSkipped ? "Completed / verification skipped" : "Completed / unverified";
                 job.Detail = result.Warning is { Length: > 0 } warning ? $"{result.OutputPath} — {warning}" : result.OutputPath;
                 JobProgressBar.Value = 100;
@@ -969,6 +1049,7 @@ public partial class MainWindow : Window
     private static string StageLabel(ProcessingStage stage) => stage switch
     {
         ProcessingStage.PreparingAudio => "Generating audio", ProcessingStage.Multiplexing => "Multiplexing",
+        ProcessingStage.Exporting => "Exporting track",
         ProcessingStage.Validating => "Verifying", ProcessingStage.Copying => "Copying", _ => "Finalizing"
     };
 
@@ -1168,7 +1249,14 @@ public partial class MainWindow : Window
         CancelButton.IsEnabled = activeJob is not null && workCancellation is { IsCancellationRequested: false };
         ProjectTabs.IsEnabled = !inspecting;
         NewProjectButton.IsEnabled = !inspecting;
+        UpdateTrackButtons();
         UpdateQueueButtons();
+    }
+
+    private void UpdateTrackButtons()
+    {
+        GenerateAudioButton.IsEnabled = !inspecting && tracks.Any(IsAudioSource);
+        RestoreAllButton.IsEnabled = !inspecting && tracks.Count > 0;
     }
 
     private void OnClosing(object? sender, CancelEventArgs e)
@@ -1266,6 +1354,7 @@ public partial class MainWindow : Window
         public Guid Id { get; } = Guid.NewGuid();
         public OutputPlan Plan { get; set; } = plan;
         public string Destination => Plan.DestinationPath;
+        public string Operation => Plan.ExportTrack ? "Export track" : "Multiplex";
         public string State { get => state; set { state = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(State))); } }
         public string Detail { get => detail; set { detail = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Detail))); } }
         public string Log { get; set; } = "";

@@ -4,7 +4,7 @@ using System.Text;
 
 namespace MkvPrep.Core;
 
-public enum ProcessingStage { PreparingAudio, Multiplexing, Validating, Copying, Completed }
+public enum ProcessingStage { PreparingAudio, Multiplexing, Validating, Copying, Completed, Exporting }
 public enum VerificationMode { Full, Quick, None }
 
 public sealed record ProcessingProgress(ProcessingStage Stage, double? Percent, string Message)
@@ -31,16 +31,17 @@ public sealed class ProcessingService(Toolchain tools)
 
     public static IReadOnlyList<ProcessingStage> GetStages(OutputPlan plan)
     {
+        bool generatesAudio = plan.Tracks.Any(track => track.Include && track.Origin == TrackOrigin.DerivedAudio);
+        if (plan.ExportTrack) return generatesAudio ? [ProcessingStage.PreparingAudio, ProcessingStage.Exporting] : [ProcessingStage.Exporting];
         if (IsUnchanged(plan)) return [ProcessingStage.Copying, ProcessingStage.Validating];
-        if (plan.Tracks.Any(track => track.Include && track.Origin == TrackOrigin.DerivedAudio))
-            return [ProcessingStage.PreparingAudio, ProcessingStage.Multiplexing, ProcessingStage.Validating];
+        if (generatesAudio) return [ProcessingStage.PreparingAudio, ProcessingStage.Multiplexing, ProcessingStage.Validating];
         return [ProcessingStage.Multiplexing, ProcessingStage.Validating];
     }
 
     public static PlanValidation ValidateForLiveExecution(OutputPlan plan, Toolchain? tools = null)
     {
         var selected = PlanValidator.Validate(plan, tools);
-        if (!selected.IsValid || plan.Verification == VerificationMode.Full) return selected;
+        if (!selected.IsValid || plan.Verification == VerificationMode.Full || plan.ExportTrack) return selected;
         var full = PlanValidator.Validate(plan with { Verification = VerificationMode.Full }, tools);
         if (full.IsValid)
             return selected with { EstimatedBytes = Math.Max(selected.EstimatedBytes, full.EstimatedBytes) };
@@ -56,7 +57,7 @@ public sealed class ProcessingService(Toolchain tools)
         plan = plan.Snapshot();
         var effectiveVerification = plan.Verification;
         PlanValidation validation;
-        if (control is not null)
+        if (control is not null && !plan.ExportTrack)
         {
             // Check whether we can support Full even when the job starts in Quick mode.
             // If it cannot be supported, Quick may still run, but Full cannot be selected live.
@@ -77,7 +78,7 @@ public sealed class ProcessingService(Toolchain tools)
         var log = new List<string>(validation.Warnings);
         var destination = Path.GetFullPath(plan.DestinationPath);
         var workDirectory = Path.Combine(Path.GetDirectoryName(destination)!, $".mkvprep-{Guid.NewGuid():N}");
-        var provisional = Path.Combine(workDirectory, "output.mkv");
+        var provisional = Path.Combine(workDirectory, plan.ExportTrack ? "track" + Path.GetExtension(destination) : "output.mkv");
         var sourceLocks = new List<FileStream>();
         var directoryCreated = false;
         bool preserveProvisional = false;
@@ -103,15 +104,21 @@ public sealed class ProcessingService(Toolchain tools)
                 if (effectiveVerification == VerificationMode.Full) log.Add("Direct copy verified using SHA-256.");
                 if (effectiveVerification == VerificationMode.Quick) log.Add("Direct copy complete. File size verified; packet hashing skipped.");
             }
+            else if (plan.ExportTrack)
+            {
+                var prepared = (await PrepareAsync(plan, workDirectory, log, progress, cancellationToken)).Single();
+                await ExportTrackAsync(plan, prepared, workDirectory, provisional, log, progress, cancellationToken);
+            }
             else
             {
                 var prepared = await PrepareAsync(plan, workDirectory, log, progress, cancellationToken);
                 var args = BuildMuxArgs(plan, prepared, provisional);
-                progress?.Report(new(ProcessingStage.Multiplexing, null, "Writing selected tracks"));
+                const string message = "Writing selected tracks";
+                progress?.Report(new(ProcessingStage.Multiplexing, null, message));
                 await RunCheckedAsync(tools.Mkvmerge, args, log, cancellationToken, line =>
                 {
                     if (MediaProgress.TryReadMuxPercent(line, out double percent))
-                        progress?.Report(new(ProcessingStage.Multiplexing, percent, "Writing selected tracks"));
+                        progress?.Report(new(ProcessingStage.Multiplexing, percent, message));
                 }, allowWarningExitCode: true);
                 if (!File.Exists(provisional) || new FileInfo(provisional).Length == 0)
                     throw new IOException("mkvmerge did not produce an output file.");
@@ -133,17 +140,19 @@ public sealed class ProcessingService(Toolchain tools)
                 }
             }
 
-            if (effectiveVerification == VerificationMode.None) log.Add("Output verification skipped by request.");
+            if (effectiveVerification == VerificationMode.None && !plan.ExportTrack)
+                log.Add("Output verification skipped by request.");
             cancellationToken.ThrowIfCancellationRequested();
             string finalPath = warning is null ? destination : UnverifiedDestination(destination);
             try { File.Move(provisional, finalPath, overwrite: false); }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 preserveProvisional = true;
-                throw new IOException($"The mux produced a complete file, but it could not be moved to its destination. The output was retained at: {provisional}", exception);
+                throw new IOException($"A complete file was produced but could not be moved to its destination. The output was retained at: {provisional}", exception);
             }
             bool full = warning is null && effectiveVerification == VerificationMode.Full;
-            progress?.Report(new(ProcessingStage.Completed, 100, warning is not null ? "Mux completed with validation warning." :
+            progress?.Report(new(ProcessingStage.Completed, 100, plan.ExportTrack ? "Track exported." :
+                warning is not null ? "Mux completed with validation warning." :
                 full ? "File verified." : effectiveVerification == VerificationMode.None ? "Completed without verification." : "Quick check completed."));
             return new ProcessingResult(finalPath, log.AsReadOnly(), full, warning, warning is null && effectiveVerification == VerificationMode.Quick);
         }
@@ -205,12 +214,46 @@ public sealed class ProcessingService(Toolchain tools)
 
     internal static bool IsUnchanged(OutputPlan plan)
     {
-        if (!plan.KeepTags || !plan.KeepChapters || !plan.KeepAttachments || plan.Tracks.Count != plan.Source.Tracks.Count)
+        if (plan.ExportTrack || !plan.KeepTags || !plan.KeepChapters || !plan.KeepAttachments || plan.Tracks.Count != plan.Source.Tracks.Count)
             return false;
         return plan.Tracks.Zip(plan.Source.Tracks).All(pair => pair.First.Include &&
             pair.First.Origin == TrackOrigin.Original && pair.First.Source.MkvId == pair.Second.MkvId &&
             pair.First.Name == pair.Second.Name && Languages.Normalize(pair.First.Language) == Languages.Normalize(pair.Second.Language) &&
             pair.First.Default == pair.Second.Default && pair.First.Forced == pair.Second.Forced && pair.First.DelayMs == 0);
+    }
+
+    private async Task ExportTrackAsync(OutputPlan plan, PreparedTrack prepared, string workDirectory, string output,
+        List<string> log, IProgress<ProcessingProgress>? progress, CancellationToken token)
+    {
+        void Report(ProcessingStep step, double? percent) =>
+            progress?.Report(new(ProcessingStage.Exporting, percent, "") { Step = step });
+        Action<string> MuxProgress(ProcessingStep step) => line =>
+        {
+            if (MediaProgress.TryReadMuxPercent(line, out double percent)) Report(step, percent);
+        };
+
+        var input = prepared.Input;
+        if (!TrackExportFormats.IsMatroska(input.Path) ||
+            (prepared.Plan.Kind == TrackKind.Subtitles && prepared.AppliedDelayMs != 0))
+        {
+            Report(ProcessingStep.PrepareTrackExport, null);
+            string staged = Path.Combine(workDirectory, "track-for-extraction.mkv");
+            var track = prepared.Plan.Snapshot();
+            track.Language = "und"; track.Name = ""; track.Default = track.Forced = false;
+            await RunCheckedAsync(tools.Mkvmerge, BuildMuxArgs(plan, [prepared with { Plan = track }], staged), log, token,
+                MuxProgress(ProcessingStep.PrepareTrackExport), allowWarningExitCode: true);
+            input = (await inspection.InspectAsync(staged, token)).Tracks.Single();
+        }
+
+        if (!string.Equals(TrackExportFormats.Extension(input), Path.GetExtension(output), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The prepared track does not match the requested export format.");
+        Report(ProcessingStep.ExtractTrack, null);
+        await RunCheckedAsync(tools.Mkvextract, ["--ui-language", "en", "--output-charset", "UTF-8", "--gui-mode",
+            input.Path, "tracks", $"{input.MkvId.ToString(CultureInfo.InvariantCulture)}:{output}"], log, token,
+            MuxProgress(ProcessingStep.ExtractTrack));
+        if (new FileInfo(output) is not { Exists: true, Length: > 0 })
+            throw new IOException("mkvextract did not produce a track file.");
+        log.Add($"Exported track {prepared.Plan.DisplayId ?? prepared.Plan.MkvId} in {Path.GetExtension(output)} format.");
     }
 
     private async Task<List<PreparedTrack>> PrepareAsync(OutputPlan plan, string workDirectory,

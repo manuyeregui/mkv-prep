@@ -120,6 +120,35 @@ try
     Assert(Hash(sourcePath) == sourceHash, "archivo de origen intacto");
     Console.WriteLine("Registro de validación:\n" + string.Join("\n", result.Log));
 
+    var exportSubtitle = PlannedTrack.Original(source.Tracks.Single(track => track.Name == "English"));
+    var nativeExport = new OutputPlan(source, [exportSubtitle], Path.Combine(directory, "Exported subtitle.srt"),
+        KeepChapters: false, KeepAttachments: false, KeepTags: false, Verification: VerificationMode.None)
+    { ExportTrack = true };
+    var extraction = await processor.RunAsync(nativeExport, progress);
+    Assert((await File.ReadAllTextAsync(extraction.OutputPath)).Contains("Hello!") &&
+        ProcessingService.GetStages(nativeExport).SequenceEqual([ProcessingStage.Exporting]),
+        "la exportación nativa extrae solo la pista pedida y usa su propia etapa");
+    Assert(!PlanValidator.Validate(nativeExport with { DestinationPath = destination }).IsValid,
+        "una exportación no puede sobrescribir un destino existente");
+
+    exportSubtitle.Name = "Retimed subtitle";
+    exportSubtitle.DelayMs = 200;
+    var subtitleExport = nativeExport with { DestinationPath = Path.Combine(directory, "Retimed subtitle.srt") };
+    var exportedSubtitle = await processor.RunAsync(subtitleExport, progress);
+    static TimeSpan[] CueTimes(string path) => File.ReadLines(path).Single(line => line.Contains(" --> "))
+        .Split(" --> ").Select(time => TimeSpan.Parse(time.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+    Assert(CueTimes(exportedSubtitle.OutputPath).Zip(CueTimes(extraction.OutputPath))
+        .All(pair => pair.First - pair.Second == TimeSpan.FromMilliseconds(200)),
+        "la exportación SRT aplica el desfase de subtítulos del proyecto");
+
+    var audioExport = nativeExport with { Tracks = [derived], DestinationPath = Path.Combine(directory, "Generated audio.eac3") };
+    var exportedAudio = await processor.RunAsync(audioExport, progress);
+    Assert((await inspector.InspectExternalAsync(exportedAudio.OutputPath)).Single().Codec == "eac3" &&
+        ProcessingService.GetStages(audioExport).SequenceEqual([ProcessingStage.PreparingAudio, ProcessingStage.Exporting]),
+        "las pistas generadas se codifican y se exportan en su formato de audio");
+    Assert(!PlanValidator.Validate(audioExport with { DestinationPath = Path.Combine(directory, "Generated audio.mka") }).IsValid,
+        "la exportación de pista exige su extensión nativa");
+
     // A second hybrid path exercises stereo output, a negative subtitle offset and omission of the attachment.
     var stereo = PlannedTrack.Derived(audio[0].Source); stereo.AudioCodec = "ac3"; stereo.AudioBitrateKbps = 192;
     var negative = subtitle.Snapshot(); negative.DelayMs = -200;

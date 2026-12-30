@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Shapes;
@@ -15,11 +16,53 @@ public sealed class AudioWindow : Window
     private sealed record CodecChoice(string Codec, string Label);
     private sealed record EncoderChoice(string Codec, string Label, bool Experimental = false, bool Available = true);
     private sealed record BitrateChoice(string Label, int Kbps, bool Recommended);
-
-    public AudioWindow(PlannedTrack track, Toolchain? tools = null)
+    private sealed record SourceChoice(PlannedTrack Track)
     {
-        tools ??= Toolchain.Detect();
-        Title = "Generate audio track";
+        public string Label => $"#{Track.DisplayId ?? Track.MkvId} · {Track.CodecLabel} · " +
+            (string.IsNullOrWhiteSpace(Track.Name) ? Track.SourceFileName : Track.Name);
+    }
+
+    public PlannedTrack? SelectedSource { get; private set; }
+    public PlannedTrack? GeneratedTrack { get; private set; }
+
+    public AudioWindow(IReadOnlyList<PlannedTrack> sources, PlannedTrack? selected,
+        Func<PlannedTrack, PlannedTrack> createTrack, Toolchain tools)
+    {
+        var panel = CreateWindow("Generate audio track");
+        var choices = sources.Select(track => new SourceChoice(track)).ToArray();
+        var source = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(SourceChoice.Label) };
+        AutomationProperties.SetName(source, "Source track");
+        TextSearch.SetTextPath(source, nameof(SourceChoice.Label));
+        var picker = new Grid();
+        picker.Children.Add(source);
+        var placeholder = new TextBlock { Text = "Select a source audio track", IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 30, 0) };
+        placeholder.SetResourceReference(ForegroundProperty, "Muted");
+        picker.Children.Add(placeholder);
+        AddField(panel, "Source track", picker);
+
+        var editor = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        panel.Children.Add(editor);
+        void ShowSourceEditor()
+        {
+            SelectedSource = (source.SelectedItem as SourceChoice)?.Track;
+            GeneratedTrack = SelectedSource is { } original ? createTrack(original) : null;
+            placeholder.Visibility = SelectedSource is null ? Visibility.Visible : Visibility.Collapsed;
+            editor.Content = GeneratedTrack is { } generated ? CreateEditor(generated, tools) :
+                new Button { Content = "Cancel", IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right };
+        }
+        source.SelectedIndex = Array.FindIndex(choices, choice => ReferenceEquals(choice.Track, selected));
+        source.SelectionChanged += (_, _) => ShowSourceEditor();
+        ShowSourceEditor();
+        if (source.SelectedIndex < 0) Loaded += (_, _) => source.Focus();
+    }
+
+    public AudioWindow(PlannedTrack track, Toolchain tools) =>
+        CreateWindow("Edit generated audio").Children.Add(CreateEditor(track, tools));
+
+    private StackPanel CreateWindow(string title)
+    {
+        Title = title;
         Width = 530;
         SetResourceReference(StyleProperty, typeof(Window));
         SizeToContent = SizeToContent.Height;
@@ -27,7 +70,14 @@ public sealed class AudioWindow : Window
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new StackPanel { Margin = new Thickness(24) };
-        panel.Children.Add(new TextBlock { Text = "Generate audio track", FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+        panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
+    }
+
+    private StackPanel CreateEditor(PlannedTrack track, Toolchain tools)
+    {
+        var panel = new StackPanel();
         var details = new StackPanel();
         string sourceBitrate = track.Source.Bitrate is long bitrateValue ? $" · {bitrateValue / 1000:N0} kbps" : "";
         details.Children.Add(new TextBlock { Text = $"{track.Source.CodecLabel} · {track.Source.Channels?.ToString() ?? "?"} channels · {track.Source.Language}{sourceBitrate}", FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
@@ -108,6 +158,7 @@ public sealed class AudioWindow : Window
         var encoders = new Dictionary<string, AudioEncoderCapabilities>();
         var cache = new Dictionary<(AudioEncodingConfiguration Config, int Preferred), IReadOnlyList<int>>();
         var lifetime = new CancellationTokenSource();
+        var lifetimeToken = lifetime.Token;
         CancellationTokenSource? lookup = null;
         int preferred = track.AudioBitrateKbps > 0 ? track.AudioBitrateKbps : 640;
         string configurationText = "";
@@ -125,6 +176,7 @@ public sealed class AudioWindow : Window
 
         async Task ChangeCodecAsync()
         {
+            if (lifetimeToken.IsCancellationRequested) return;
             bool joc = AtmosSelected();
             changingCodec = true;
             encoder.ItemsSource = joc ? atmosEncoders : automaticEncoder;
@@ -160,6 +212,7 @@ public sealed class AudioWindow : Window
 
         async Task RefreshBitrates()
         {
+            if (lifetimeToken.IsCancellationRequested) return;
             lookup?.Cancel();
             bitrate.ItemsSource = null;
             bitrate.IsEnabled = save.IsEnabled = false;
@@ -178,7 +231,7 @@ public sealed class AudioWindow : Window
                     "Experimental E-AC3 7.1 encoder. The generated track cannot retain Atmos objects. Verify 7.1 playback and channel mapping on your device.";
                 experimentalWarning.Visibility = Visibility.Visible;
             }
-            using var currentLookup = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            using var currentLookup = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
             lookup = currentLookup;
             var token = currentLookup.Token;
             try
@@ -227,19 +280,20 @@ public sealed class AudioWindow : Window
             }
         }
 
-        Loaded += async (_, _) =>
+        panel.Loaded += async (_, _) =>
         {
+            if (lifetimeToken.IsCancellationRequested) return;
             try
             {
                 var queries = AudioEncodingOptions.SupportedCodecs.Where(candidate => !AudioEncodingOptions.IsJocCodec(candidate) ||
                     ExperimentalJocEncoder.SupportsSource(track.Source)).Select(async candidate =>
                 {
-                    try { return await AudioEncodingOptions.ReadEncoderAsync(tools, candidate, lifetime.Token); }
+                    try { return await AudioEncodingOptions.ReadEncoderAsync(tools, candidate, lifetimeToken); }
                     catch (InvalidOperationException) { return null; }
                 });
                 foreach (var capability in await Task.WhenAll(queries))
                     if (capability is not null) encoders[capability.Codec] = capability;
-                if (lifetime.IsCancellationRequested) return;
+                if (lifetimeToken.IsCancellationRequested) return;
                 if (encoders.Count == 0 && !supportsAtmos) throw new InvalidOperationException("No supported audio encoders are available.");
                 atmosEncoders =
                 [
@@ -262,14 +316,20 @@ public sealed class AudioWindow : Window
                 };
                 await ChangeCodecAsync();
             }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (lifetimeToken.IsCancellationRequested) { }
             catch (Exception exception)
             {
+                if (lifetimeToken.IsCancellationRequested) return;
                 status.SetResourceReference(ForegroundProperty, "Warning");
                 status.Text = exception.Message;
             }
         };
-        Closed += (_, _) => lifetime.Cancel();
+        panel.Unloaded += (_, _) =>
+        {
+            if (lifetimeToken.IsCancellationRequested) return;
+            lifetime.Cancel();
+            lifetime.Dispose();
+        };
         bitrate.SelectionChanged += (_, _) =>
         {
             if (bitrate.SelectedValue is int selected)
@@ -286,6 +346,7 @@ public sealed class AudioWindow : Window
         };
         save.Click += (_, _) =>
         {
+            if (lifetimeToken.IsCancellationRequested) return;
             if (SelectedCodec() is not string selectedCodec || bitrate.SelectedValue is not int kbps)
             {
                 MessageBox.Show(this, "Choose a valid bitrate for the selected codec."); return;
@@ -302,12 +363,13 @@ public sealed class AudioWindow : Window
             DialogResult = true;
         };
         actions.Children.Add(save); panel.Children.Add(actions);
-        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
     }
 
-    private static void AddField(Panel panel, string label, Control field)
+    private static void AddField(Panel panel, string label, FrameworkElement field)
     {
         panel.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        AutomationProperties.SetName(field, label);
         field.Margin = new Thickness(0, 0, 0, 12); panel.Children.Add(field);
     }
 

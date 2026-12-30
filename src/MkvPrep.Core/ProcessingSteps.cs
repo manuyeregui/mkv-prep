@@ -8,7 +8,8 @@ public enum ProcessingStep
 {
     CheckSourceTiming, ExtractTrueHd, PrepareAtmosMaster, MeasureLoudness, EncodeAudio, EncodeSurround,
     CombineSurround, VerifyAtmos, WrapAudio, VerifyAudioTiming, InspectAudio,
-    InspectOutput, ReadReferencePackets, CompareOutputPackets, HashSource, HashCopy, CheckCopySize
+    InspectOutput, ReadReferencePackets, CompareOutputPackets, HashSource, HashCopy, CheckCopySize,
+    PrepareTrackExport, ExtractTrack
 }
 
 public static class ProcessingSteps
@@ -41,6 +42,8 @@ public static class ProcessingSteps
         ProcessingStep.HashSource => "Reading the source for SHA-256 verification",
         ProcessingStep.HashCopy => "Checking SHA-256 of the copy",
         ProcessingStep.CheckCopySize => "Checking the copied file size",
+        ProcessingStep.PrepareTrackExport => "Preparing the selected track",
+        ProcessingStep.ExtractTrack => "Extracting the selected track",
         _ => throw new ArgumentOutOfRangeException(nameof(step))
     };
 }

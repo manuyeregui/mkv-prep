@@ -1,6 +1,6 @@
 # MKV Prep
 
-MKV Prep is a Windows desktop app for preparing Matroska files. Pick the tracks you want, bring in subtitles or audio from other files, create a compatibility track if needed, then write a new MKV. Remuxing copies the selected encoded tracks. Audio encoding runs only for tracks you choose to generate, and source files are opened read-only.
+MKV Prep is a Windows desktop app for preparing Matroska files. Choose the tracks you want to keep, import audio and subtitles, adjust subtitle timing live during playback, and create new audio tracks by encoding existing ones with a codec of your choice. MKV Prep copies retained tracks as-is into a new MKV and opens source files read-only.
 
 ## Get started on Windows
 
@@ -15,13 +15,13 @@ For richer technical reports, install the MediaInfo **CLI** and make `MediaInfo.
 ## Prepare an MKV
 
 1. Use **Open MKV…** or drop an MKV or WebM onto the window. Each project tab has its own track list and produces one MKV. Use **+** to open another project and the tab's **×** to close it.
-2. In **Tracks**, check the tracks to keep and clear the ones to skip. Use **Import tracks…** to bring in media from other files, **Generate audio…** to add a compatibility track, or **Preview…** to check playback and subtitle timing.
+2. In **Tracks**, check the tracks to keep and clear the ones to skip. Use **Import file…** to bring in media from other files, **Generate audio track…** to add a new encode, or **Preview…** to check playback and subtitle timing.
 3. In **Output**, set the destination and verification mode. The default filename ends in `- prepared.mkv`. You can write to the source folder with a different filename. MKV Prep rejects existing destinations, including the source file.
 4. Click **Start multiplexing**, review the track order, estimated disk use, and warnings, then choose **Confirm plan**. If a job is running, the button becomes **Add to queue**.
 
 ### Projects and source files
 
-Dropping one MKV or WebM onto an empty project opens it immediately. When the **Add media files** dialog appears, you can add the files to the current project, put them together in a new project, or open separate projects. Each new project starts with an MKV or WebM. Use **Import tracks…** after opening a project to add other media, including MP4, raw audio, or subtitle files supported by MKVToolNix. Common subtitle formats include SRT, ASS, SSA, and PGS.
+Dropping one MKV or WebM onto an empty project opens it immediately. When the **Add media files** dialog appears, you can add the files to the current project, put them together in a new project, or open separate projects. Each new project starts with an MKV or WebM. Use **Import file…** after opening a project to add other media, including MP4, raw audio, or subtitle files supported by MKVToolNix. Common subtitle formats include SRT, ASS, SSA, and PGS.
 
 The **Files** tab lists inputs with their filename, extension, folder, duration, bitrate, size, and track counts. The base MKV or WebM supplies the project's chapters, attachments, and tags. Other files contribute the tracks you include.
 
@@ -29,8 +29,8 @@ The **Files** tab lists inputs with their filename, extension, folder, duration,
 
 - The checkbox in the header includes or excludes all tracks. It shows a dash when only some are included.
 - Track IDs are unique within the project. **Origin** shows the source filename or **Generated**. Selecting a generated track shows the ID of the audio it came from.
-- Tracks are grouped by type in video, audio, and subtitle order. Use the arrow buttons to reorder tracks within a group. Drag column dividers to resize them.
-- Click a track's language to search for a language and region. Existing BCP 47 tags such as `es-419` are preserved unless you edit them. You can also edit the name, **Default** and **Forced** flags, and **Delay (ms)**. Positive delays move playback later. **Restore** resets the selected track to its initial settings.
+- Tracks are grouped by type in video, audio, and subtitle order. Right-click a track and choose **Move up** or **Move down** to reorder it within its group. Drag column dividers to resize them.
+- Click a track's language to search for a language and region. Existing BCP 47 tags such as `es-419` are preserved unless you edit them. You can also edit the name, **Default** and **Forced** flags, and **Delay (ms)**. Positive delays move playback later. **Restore all…** asks for confirmation before resetting the settings of every track in the current project.
 - Use **Keep chapters**, **Keep attachments**, and **Keep tags** to choose what to carry over from the base file. PGS subtitles remain image-based. Timing adjustments are fixed offsets.
 - Click the information icon at the end of a track or file row to open its technical report. The search box at the top filters both field names and values. Track bitrate and size are shown when the inspection data supports them. Generated track sizes are estimates before encoding.
 
@@ -42,13 +42,13 @@ Use **Profiles…** to save a device's supported video and audio codecs, subtitl
 
 ## Generate audio
 
-Select a source audio track in **Tracks** and choose **Generate audio…**. Pick an output codec, channel configuration, and bitrate, then click **Apply**. Use **Edit audio…** to revise a generated track. You can add multiple versions from the same source and keep the source track alongside them.
+Choose **Generate audio track…** from the toolbar or an audio track's right-click menu. The dialog preselects the relevant source when an audio track is selected. Otherwise, choose one from **Source track**. Pick an output codec, channel configuration, and bitrate, then click **Apply**. Right-click a generated track and choose **Edit…** to revise it. You can add multiple versions from the same source and keep the source track alongside them.
 
 Standard options include AC3, E-AC3, AAC, Opus, MP3, and lossless FLAC, depending on the available encoders. The dialog offers supported bitrates for the selected channel layout and sample rate. **Recommended** is a starting point based on the source and output settings. FLAC chooses its bitrate automatically. A downmix requires confirmation, and the dialog shows any resampling. Standard encoders turn Atmos sources into channel-based audio. Use **E-AC3 Atmos** for an object-based conversion.
 
 ### E-AC3 Atmos
 
-1. Select a **48 kHz TrueHD Atmos** track and open **Generate audio…**.
+1. Select a **48 kHz TrueHD Atmos** track and open **Generate audio track…**.
 2. Choose **E-AC3 Atmos** under **Output codec**.
 3. Choose an available **Encoder** using the setup below. Pick a bitrate, then click **Apply**.
 
@@ -69,7 +69,11 @@ For a source with eight channels in the standard 7.1 layout, choose **E-AC3** an
 
 ### Export an Atmos master
 
-Select a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**, and pick a parent folder. With oadec installed, MKV Prep creates a new folder containing the `.atmos`, `.atmos.metadata`, and `.atmos.audio` files. Keep the three files together and open the `.atmos` file in a DAMF-capable encoder. Use **Import tracks…** to bring the encoded audio back into your project. The exported master starts at zero. Check sync and set **Delay (ms)** if the source track had an offset or the encoder introduced a delay. [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder)
+Right-click a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**, and pick a parent folder. With oadec installed, MKV Prep creates a new folder containing the `.atmos`, `.atmos.metadata`, and `.atmos.audio` files. Keep the three files together and open the `.atmos` file in a DAMF-capable encoder. Use **Import file…** to bring the encoded audio back into your project. The exported master starts at zero. Check sync and set **Delay (ms)** if the source track had an offset or the encoder introduced a delay. [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder)
+
+## Export a track
+
+Right-click a track and choose **Export track…** to save it as a standalone file in its own format, such as `.srt`, `.sup`, `.thd`, `.eac3`, or `.h265`. Exporting a generated audio track first encodes it with its selected settings. A subtitle export applies the delay from the project. MKV-specific track names, language flags, and audio or video offsets belong to the multiplexing plan. The export appears in **Job queue** and waits its turn if another job is running.
 
 ## Verification, progress, and the job queue
 

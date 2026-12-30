@@ -34,8 +34,6 @@
     <Geometry x:Key="QuestionIcon">M5 7.5 C5 4.1 8 1.8 12 1.8 C16 1.8 19 4.1 19 7.4 C19 10.2 17 11.6 14.8 13.1 Q13.2 14.2 13.2 16 H10.8 Q10.8 13 13.5 11.1 C15.4 9.7 16.6 8.9 16.6 7.4 C16.6 5.5 14.7 4.2 12 4.2 C9.3 4.2 7.4 5.5 7.4 7.5 Z M12 19 A1.5 1.5 0 1 1 12 22 A1.5 1.5 0 1 1 12 19 Z</Geometry>
     <Geometry x:Key="SpinnerIcon">M21 12 A9 9 0 1 1 12 3 L12 5.3 A6.7 6.7 0 1 0 18.7 12 Z</Geometry>
     <Geometry x:Key="PlusIcon">M10.85 3 H13.15 V10.85 H21 V13.15 H13.15 V21 H10.85 V13.15 H3 V10.85 H10.85 Z</Geometry>
-    <Geometry x:Key="ArrowUpIcon">M4.1 10.7 L12 2.8 19.9 10.7 18.2 12.4 13.2 7.4 V21 H10.8 V7.4 L5.8 12.4 Z</Geometry>
-    <Geometry x:Key="ArrowDownIcon">M4.1 13.3 L5.8 11.6 10.8 16.6 V3 H13.2 V16.6 L18.2 11.6 19.9 13.3 12 21.2 Z</Geometry>
     <Geometry x:Key="ChevronDownIcon">M 0,0 L 5,5 10,0</Geometry>
     <Style x:Key="StatusIcon" TargetType="Path">
         <Setter Property="Width" Value="14"/>

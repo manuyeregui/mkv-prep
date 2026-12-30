@@ -241,6 +241,8 @@ public sealed class PlannedTrack : INotifyPropertyChanged
 public sealed record OutputPlan(MediaInfo Source, IReadOnlyList<PlannedTrack> Tracks, string DestinationPath,
     bool KeepChapters = true, bool KeepAttachments = true, bool KeepTags = true, VerificationMode Verification = VerificationMode.Full)
 {
+    public bool ExportTrack { get; init; }
+
     public OutputPlan Snapshot() => this with { Tracks = Tracks.Select(t => t.Snapshot()).ToArray() };
 }
 

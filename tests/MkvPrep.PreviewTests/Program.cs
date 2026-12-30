@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
@@ -77,6 +78,7 @@ internal static class Program
         var inspector = new InspectionService(tools);
         var source = inspector.InspectAsync(movie).GetAwaiter().GetResult();
         CheckLanguagePicker();
+        CheckAudioSourcePicker(source.Tracks.Where(track => track.Kind == TrackKind.Audio).Select(PlannedTrack.Original).ToArray(), tools);
         CheckAudioOptions(PlannedTrack.Derived(source.Tracks.First(track => track.Kind == TrackKind.Audio)), tools);
         app.ShutdownMode = ShutdownMode.OnLastWindowClose;
         var planned = source.Tracks.Select(PlannedTrack.Original).ToList();
@@ -313,10 +315,10 @@ internal static class Program
     private static void CheckAudioOptions(PlannedTrack track, Toolchain tools)
     {
         var dialog = new AudioWindow(track, tools) { ShowInTaskbar = false };
-        var panel = (StackPanel)((ScrollViewer)dialog.Content).Content;
+        var panel = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<StackPanel>().Single();
         var boxes = panel.Children.OfType<ComboBox>().ToArray();
-        var codecs = boxes[0];
-        var bitrate = boxes[2];
+        var codecs = boxes.Single(box => AutomationProperties.GetName(box) == "Output codec");
+        var bitrate = boxes.Single(box => AutomationProperties.GetName(box) == "Output bitrate (kbps)");
         var apply = panel.Children.OfType<StackPanel>().SelectMany(row => row.Children.OfType<Button>()).Single(button => button.Content as string == "Apply");
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         int step = 0, ticks = 0;
@@ -355,6 +357,22 @@ internal static class Program
         timer.Stop();
         if (failure is not null) throw failure;
         Assert(track.AudioCodec == "ac3" && track.AudioBitrateKbps == 192, "audio dropdown selection applies to the plan");
+    }
+
+    private static void CheckAudioSourcePicker(PlannedTrack[] tracks, Toolchain tools)
+    {
+        PlannedTrack NewTrack(PlannedTrack source) => PlannedTrack.Derived(source.Source);
+        var empty = new AudioWindow(tracks, null, NewTrack, tools);
+        var panel = (StackPanel)((ScrollViewer)empty.Content).Content;
+        var picker = panel.Children.OfType<Grid>().Single().Children.OfType<ComboBox>().Single();
+        Assert(picker.SelectedIndex == -1 && empty.GeneratedTrack is null, "el selector queda vacío sin una pista de audio seleccionada");
+        picker.SelectedIndex = 1;
+        Assert(ReferenceEquals(empty.SelectedSource, tracks[1]) && empty.GeneratedTrack?.Source == tracks[1].Source,
+            "el selector cambia el origen de la pista que se va a generar");
+        empty.Close();
+        var preselected = new AudioWindow(tracks, tracks[0], NewTrack, tools);
+        Assert(ReferenceEquals(preselected.SelectedSource, tracks[0]), "el diálogo preselecciona la pista de origen indicada");
+        preselected.Close();
     }
 
     private static void Assert(bool condition, string label)

@@ -151,16 +151,22 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,14">
                         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-                            <Button Content="Import tracks…" Click="ImportTracks"/>
-                            <Button Content="Generate audio…" Click="GenerateAudio"/>
-                            <Button x:Name="ExportAtmosMasterButton" Content="Export Atmos master…" Click="ExportAtmosMaster"
-                                    IsEnabled="False" ToolTip="Export an Atmos master for a licensed encoder such as Dolby Media Encoder."/>
+                            <Button Content="Import file…" Click="ImportTracks"/>
+                            <Button x:Name="GenerateAudioButton" Content="Generate audio track…" Click="GenerateAudio" IsEnabled="False"/>
                             <Button Content="Preview…" Click="Preview" Margin="0"/>
                         </StackPanel>
                         <TextBlock Text="Output tracks" Style="{StaticResource Section}" VerticalAlignment="Center"/>
                     </DockPanel>
                     <DataGrid x:Name="TracksGrid" Grid.Row="1" SelectionChanged="TrackSelected" CellEditEnding="TrackEdited"
                               CanUserSortColumns="False" EnableRowVirtualization="False" ColumnWidth="Auto">
+                        <DataGrid.RowStyle>
+                            <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                                <EventSetter Event="ContextMenuOpening" Handler="OpenTrackMenu"/>
+                                <Setter Property="ContextMenu">
+                                    <Setter.Value><ContextMenu/></Setter.Value>
+                                </Setter>
+                            </Style>
+                        </DataGrid.RowStyle>
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="ID" Binding="{Binding DisplayId}" IsReadOnly="True"/>
                             <DataGridTemplateColumn IsReadOnly="True">
@@ -337,16 +343,8 @@
                             <TextBlock x:Name="TrackDetails" Text="Select a track to view its technical details." Style="{StaticResource Hint}"/>
                             <TextBlock x:Name="TrackCompatibility" Foreground="{StaticResource Accent}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                         </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button ToolTip="Move track up" AutomationProperties.Name="Move track up" Click="MoveUp" Style="{StaticResource IconButton}">
-                                <Path Style="{StaticResource StatusIcon}" Data="{StaticResource ArrowUpIcon}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            </Button>
-                            <Button ToolTip="Move track down" AutomationProperties.Name="Move track down" Click="MoveDown" Style="{StaticResource IconButton}">
-                                <Path Style="{StaticResource StatusIcon}" Data="{StaticResource ArrowDownIcon}" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
-                            </Button>
-                            <Button x:Name="EditAudioButton" Content="Edit audio…" Click="EditAudio" IsEnabled="False"/>
-                            <Button Content="Restore" Click="RestoreTrack" Margin="0"/>
-                        </StackPanel>
+                        <Button Grid.Column="1" x:Name="RestoreAllButton" Content="Restore all…" Click="RestoreAllTracks"
+                                IsEnabled="False" VerticalAlignment="Center" Margin="0"/>
                     </Grid>
                     <StackPanel Grid.Row="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,16,0,0">
                         <CheckBox x:Name="KeepChapters" IsChecked="True" Content="Keep chapters" Margin="0,0,20,0"/>
@@ -359,7 +357,7 @@
                 <Grid Margin="14">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,14">
-                        <Button Content="Import tracks…" Click="ImportTracks" DockPanel.Dock="Right" Margin="0"/>
+                        <Button Content="Import file…" Click="ImportTracks" DockPanel.Dock="Right" Margin="0"/>
                         <TextBlock Text="Source files" Style="{StaticResource Section}" VerticalAlignment="Center"/>
                     </DockPanel>
                     <DataGrid x:Name="FilesGrid" Grid.Row="1" IsReadOnly="True" AutomationProperties.Name="Source files"
@@ -443,6 +441,7 @@
                     <DataGrid x:Name="JobsGrid" Grid.Row="1" IsReadOnly="True" SelectionChanged="JobSelectionChanged">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Destination file" Binding="{Binding Destination}" Width="2*"/>
+                            <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="Auto"/>
                             <DataGridTextColumn Header="Status" Binding="{Binding State}" Width="160"/>
                             <DataGridTextColumn Header="Result" Binding="{Binding Detail}" Width="*"/>
                         </DataGrid.Columns>
