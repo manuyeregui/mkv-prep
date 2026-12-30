@@ -24,7 +24,7 @@ public sealed class AudioWindow : Window
 
     private readonly ContentControl editorActions = new()
     {
-        Margin = new Thickness(24, 0, 24, 24), HorizontalContentAlignment = HorizontalAlignment.Stretch
+        Margin = new Thickness(24, 0, 24, 20), HorizontalContentAlignment = HorizontalAlignment.Stretch
     };
 
     public PlannedTrack? SelectedSource { get; private set; }
@@ -34,8 +34,6 @@ public sealed class AudioWindow : Window
         Func<PlannedTrack, PlannedTrack> createTrack, Toolchain tools)
     {
         var panel = CreateWindow("Generate audio track");
-        SizeToContent = SizeToContent.Manual;
-        Height = Math.Min(650, MaxHeight);
         var choices = sources.Select(track => new SourceChoice(track)).ToArray();
         var source = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(SourceChoice.Label) };
         AutomationProperties.SetName(source, "Source track");
@@ -72,17 +70,29 @@ public sealed class AudioWindow : Window
         Width = 530;
         SetResourceReference(StyleProperty, typeof(Window));
         SizeToContent = SizeToContent.Height;
-        MaxHeight = SystemParameters.WorkArea.Height - 24;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var panel = new StackPanel { Margin = new Thickness(24, 24, 24, 0) };
-        panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+        SizeChanged += KeepCentered;
+        var panel = new StackPanel { Margin = new Thickness(24, 20, 24, 0) };
+        panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10) });
         var layout = new DockPanel();
         DockPanel.SetDock(editorActions, Dock.Bottom);
         layout.Children.Add(editorActions);
-        layout.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        layout.Children.Add(panel);
         Content = layout;
         return panel;
+    }
+
+    private void KeepCentered(object sender, SizeChangedEventArgs e)
+    {
+        if (!IsLoaded || !e.HeightChanged || e.PreviousSize.Height <= 0 || !double.IsFinite(Top)) return;
+
+        double midpoint = Top + e.PreviousSize.Height / 2;
+        double top = midpoint - e.NewSize.Height / 2;
+        Rect workArea = SystemParameters.WorkArea;
+        if (workArea.Contains(Left + ActualWidth / 2, midpoint))
+            top = Math.Clamp(top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - e.NewSize.Height));
+        Top = top;
     }
 
     private StackPanel CreateEditor(PlannedTrack? track, Toolchain tools)
@@ -93,10 +103,10 @@ public sealed class AudioWindow : Window
         string sourceDetails = track is null ? "—" :
             $"{track.Source.CodecLabel} · {track.Source.Channels?.ToString() ?? "?"} channels · {track.Source.Language}{sourceBitrate}";
         details.Children.Add(new TextBlock { Text = sourceDetails, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        var explanation = new TextBlock { Text = "The generated track is encoded separately. The source audio track is preserved by default. Conventional encoding does not retain Atmos objects.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        var explanation = new TextBlock { Text = "The source track is kept by default. Standard encoders omit Atmos objects.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) };
         explanation.SetResourceReference(ForegroundProperty, "Muted");
         details.Children.Add(explanation);
-        var sourceCard = new Border { Child = details, Margin = new Thickness(0, 0, 0, 18) };
+        var sourceCard = new Border { Child = details, Padding = new Thickness(14, 10, 14, 10), Margin = new Thickness(0, 4, 0, 12) };
         sourceCard.SetResourceReference(StyleProperty, "Card");
         panel.Children.Add(sourceCard);
 
@@ -145,7 +155,7 @@ public sealed class AudioWindow : Window
         AddField(panel, "Encoder", encoder);
         var encoderHint = new TextBlock
         {
-            TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(0, -4, 0, 12)
+            TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(0, -2, 0, 8)
         };
         encoderHint.SetResourceReference(ForegroundProperty, "Muted");
         panel.Children.Add(encoderHint);
@@ -156,15 +166,15 @@ public sealed class AudioWindow : Window
             TextWrapping = TextWrapping.Wrap,
             FontWeight = FontWeights.SemiBold,
             Visibility = Visibility.Collapsed,
-            Margin = new Thickness(0, -4, 0, 12)
+            Margin = new Thickness(0, -2, 0, 8)
         };
         experimentalWarning.SetResourceReference(ForegroundProperty, "ExperimentalText");
         panel.Children.Add(experimentalWarning);
         AddField(panel, "Output bitrate (kbps)", bitrate);
-        var status = new TextBlock { Text = track is null ? "" : "Checking audio encoders…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -4, 0, 8) };
+        var status = new TextBlock { Text = track is null ? "" : "Checking audio encoders…", TextWrapping = TextWrapping.Wrap, MinHeight = 18 };
         status.SetResourceReference(ForegroundProperty, "Muted");
         panel.Children.Add(status);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
         actions.Children.Add(new Button { Content = "Cancel", IsCancel = true });
         var save = new Button { Content = "Apply", IsDefault = true, IsEnabled = false };
         save.SetResourceReference(StyleProperty, "Primary");
@@ -387,7 +397,8 @@ public sealed class AudioWindow : Window
     {
         panel.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         AutomationProperties.SetName(field, label);
-        field.Margin = new Thickness(0, 0, 0, 12); panel.Children.Add(field);
+        field.Margin = new Thickness(0, 0, 0, 8);
+        panel.Children.Add(field);
     }
 
     private static DataTemplate CreateBitrateTemplate()

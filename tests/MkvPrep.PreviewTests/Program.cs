@@ -374,26 +374,43 @@ internal static class Program
         Assert(fields.Length == 4 && fields.All(field => field.IsVisible && !field.IsEnabled) &&
             actions.Children.OfType<Button>().Any(button => button.Content as string == "Apply" && button.IsVisible && !button.IsEnabled),
             "el formulario entero se muestra desactivado antes de elegir una pista");
-        double height = empty.ActualHeight, top = empty.Top;
-        double footerTop = actions.TranslatePoint(new Point(), empty).Y;
+        double height = empty.ActualHeight;
+        double midpoint = empty.Top + height / 2;
+        var warning = editor.Children.OfType<TextBlock>().Single(text => text.Text.StartsWith("Experimental E-AC3"));
+        warning.Text = ExperimentalJocEncoder.Warning;
+        warning.Visibility = Visibility.Visible;
+        empty.UpdateLayout();
+        Assert(empty.ActualHeight > height && empty.ActualHeight - height < 100 &&
+            warning.ActualHeight > warning.FontSize * 2 && Math.Abs(empty.Top + empty.ActualHeight / 2 - midpoint) < 2,
+            "la advertencia larga amplía el diálogo sin desplazar su centro");
+        Assert(FitsAboveFooter(fields.Last(), actions) && FitsAboveFooter(warning, actions),
+            "el aviso, el bitrate y los botones caben sin scroll");
+
         picker.SelectedIndex = 1;
         empty.UpdateLayout();
         Assert(ReferenceEquals(empty.SelectedSource, tracks[1]) && empty.GeneratedTrack?.Source == tracks[1].Source,
             "el selector cambia el origen de la pista que se va a generar");
         var (_, nextActions) = AudioLayout(empty);
-        Assert(Math.Abs(empty.ActualHeight - height) < 1 && Math.Abs(empty.Top - top) < 1 &&
-            Math.Abs(nextActions.TranslatePoint(new Point(), empty).Y - footerTop) < 1,
-            "elegir la pista mantiene el alto, la posición y los botones del diálogo");
+        var nextEditor = (StackPanel)panel.Children.OfType<ContentControl>().Single().Content;
+        Assert(Math.Abs(empty.ActualHeight - height) < 8 && FitsAboveFooter(nextEditor.Children.OfType<ComboBox>().Last(), nextActions),
+            "elegir la pista sin una advertencia mantiene el formulario compacto");
         empty.Close();
         var preselected = new AudioWindow(tracks, tracks[0], NewTrack, tools);
         Assert(ReferenceEquals(preselected.SelectedSource, tracks[0]), "el diálogo preselecciona la pista de origen indicada");
         preselected.Close();
+
+        bool FitsAboveFooter(FrameworkElement field, StackPanel footer)
+        {
+            var layout = (DockPanel)empty.Content;
+            return field.TranslatePoint(new Point(0, field.ActualHeight), layout).Y <= footer.TranslatePoint(new Point(), layout).Y &&
+                footer.TranslatePoint(new Point(0, footer.ActualHeight), layout).Y <= layout.ActualHeight;
+        }
     }
 
     private static (StackPanel Form, StackPanel Actions) AudioLayout(AudioWindow dialog)
     {
         var layout = (DockPanel)dialog.Content;
-        var form = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+        var form = layout.Children.OfType<StackPanel>().Single();
         var actions = (StackPanel)((ContentControl)layout.Children[0]).Content;
         return (form, actions);
     }
