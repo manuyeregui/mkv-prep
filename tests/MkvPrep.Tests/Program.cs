@@ -96,7 +96,21 @@ try
     Assert(validation.IsValid, string.Join(" | ", validation.Errors));
     var processor = new ProcessingService(tools);
     var progress = new ConsoleProgress();
-    var result = await processor.RunAsync(plan, progress);
+    var stagesWithProgress = new HashSet<(ProcessingStage Stage, ProcessingStep? Step)>();
+    var audioSteps = new List<ProcessingStep>();
+    var result = await processor.RunAsync(plan, new ActionProgress(value =>
+    {
+        progress.Report(value);
+        if (value.Percent is >= 0 and <= 100) stagesWithProgress.Add((value.Stage, value.Step));
+        if (value.AudioTrackNumber == 1 && value.Step is { } step && (audioSteps.Count == 0 || audioSteps[^1] != step))
+            audioSteps.Add(step);
+    }));
+    Assert(audioSteps.SequenceEqual(ProcessingSteps.ForAudio(derived)) &&
+        stagesWithProgress.Contains((ProcessingStage.PreparingAudio, ProcessingStep.EncodeAudio)) &&
+        stagesWithProgress.Contains((ProcessingStage.Multiplexing, null)) &&
+        stagesWithProgress.Contains((ProcessingStage.Validating, ProcessingStep.ReadReferencePackets)) &&
+        stagesWithProgress.Contains((ProcessingStage.Validating, ProcessingStep.CompareOutputPackets)),
+        "la codificación, el mux y la verificación muestran avance medido por separado");
     var output = await inspector.InspectAsync(result.OutputPath);
     Assert(output.Tracks.Count == originals.Count(t => t.Include), "selección y cantidad de pistas");
     Assert(output.Tracks[3].Codec == "eac3" && output.Tracks[3].Channels == 6 && Languages.Base(output.Tracks[3].Language) == "fr", "derivada desde segunda fuente, 5.1 e idioma");

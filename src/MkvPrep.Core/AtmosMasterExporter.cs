@@ -15,7 +15,7 @@ public static class AtmosMasterExporter
         source.StreamIndex >= 0 && !string.IsNullOrWhiteSpace(source.Path);
 
     public static async Task ExportAsync(Toolchain tools, TrackInfo source, string destinationDirectory,
-        CancellationToken token = default)
+        CancellationToken token = default, IProgress<ProcessingProgress>? progress = null)
     {
         token.ThrowIfCancellationRequested();
         string decoder = FindDecoder() ?? throw new InvalidOperationException("The Atmos master decoder is unavailable.");
@@ -29,7 +29,11 @@ public static class AtmosMasterExporter
         if (!Directory.Exists(parent))
             throw new DirectoryNotFoundException("The parent folder for the Atmos master does not exist.");
 
-        var timeline = await ScanTimelineAsync(tools, source.Path, index.ToString(CultureInfo.InvariantCulture), 40d / SampleRate, token);
+        void Report(ProcessingStep step, double? percent, string? detail = null) =>
+            progress?.Report(new(ProcessingStage.PreparingAudio, percent, detail ?? "") { Step = step });
+        Report(ProcessingStep.CheckSourceTiming, null);
+        var timeline = await ScanTimelineAsync(tools, source.Path, index.ToString(CultureInfo.InvariantCulture), 40d / SampleRate, token,
+            (percent, detail) => Report(ProcessingStep.CheckSourceTiming, percent, detail));
 
         // Stage beside the destination so moving a complete master never copies partial files into it.
         string staging = Path.Combine(parent, $".mkvprep-damf-{Guid.NewGuid():N}");
@@ -39,8 +43,11 @@ public static class AtmosMasterExporter
         try
         {
             Directory.CreateDirectory(stagedMaster);
-            await ExtractTrueHdAsync(tools, source.Path, index, truehd, log, token);
-            await WriteMasterAsync(decoder, truehd, Path.Combine(stagedMaster, "master"), timeline.Duration, log, token);
+            Report(ProcessingStep.ExtractTrueHd, null);
+            await ExtractTrueHdAsync(tools, source.Path, index, truehd, log, token, Report, timeline.Duration);
+            Report(ProcessingStep.PrepareAtmosMaster, null, "DAMF");
+            await WriteMasterAsync(decoder, truehd, Path.Combine(stagedMaster, "master"), timeline.Duration, log, token,
+                (percent, detail) => Report(ProcessingStep.PrepareAtmosMaster, percent, detail));
             if (Directory.EnumerateFileSystemEntries(stagedMaster).Count() != MasterSuffixes.Length)
                 throw new InvalidDataException("The decoder did not produce a complete Atmos master with position metadata.");
 
@@ -60,10 +67,10 @@ public static class AtmosMasterExporter
     }
 
     internal static async Task<long> WriteMasterAsync(string decoder, string truehd, string master, double sourceDuration,
-        List<string> log, CancellationToken token)
+        List<string> log, CancellationToken token, Action<double?, string>? progress = null)
     {
         using var report = await RunReportAsync(decoder, ["decode", truehd, "--format", "damf", "-o", master,
-            "--on-error", "stop", "--json"], log, token);
+            "--on-error", "stop", "--json"], log, token, progress);
         var objects = Member(report.RootElement, "object_output");
         var sets = Member(objects, "sets");
         long metadataEvents = Count(objects, "metadata_events");

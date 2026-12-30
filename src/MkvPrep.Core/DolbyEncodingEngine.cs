@@ -49,7 +49,8 @@ public static class DolbyEncodingEngine
         }
     }
 
-    internal static async Task EncodeAsync(Job job, string damf, string output, List<string> log, CancellationToken token)
+    internal static async Task EncodeAsync(Job job, string damf, string output, double duration, List<string> log,
+        StepProgress progress, CancellationToken token)
     {
         string configuration = Path.ChangeExtension(output, ".dee.xml");
         string temp = Path.ChangeExtension(output, ".dee-temp");
@@ -59,7 +60,9 @@ public static class DolbyEncodingEngine
 
         string[] args = ["-x", configuration, "-a", damf, "-o", output, "--temp", temp];
         log.Add("dee.exe " + string.Join(' ', args.Select(argument => JsonSerializer.Serialize(argument))));
-        var result = await ProcessRunner.RunAsync(job.Executable, args, token,
+        progress(ProcessingStep.MeasureLoudness, null, Name);
+        var meter = new StageMeter(progress, duration);
+        var result = await ProcessRunner.RunAsync(job.Executable, args, token, meter.ReadLine, meter.ReadLine,
             workingDirectory: Path.GetDirectoryName(job.Executable), closeStandardInput: true);
         if (result.ExitCode != 0)
         {
@@ -85,6 +88,40 @@ public static class DolbyEncodingEngine
         }
         if (new FileInfo(output) is not { Exists: true, Length: > 0 })
             throw new InvalidDataException("Dolby Encoding Engine returned without writing an E-AC3 track.");
+        progress(ProcessingStep.EncodeAudio, 100, Name);
+    }
+
+    internal sealed class StageMeter(StepProgress progress, double duration)
+    {
+        private static readonly Regex StageLine = new(@"\bStep:\s*(measuring|encoding),\s*Stage progress:\s*(\d+(?:\.\d+)?)",
+            RegexOptions.CultureInvariant);
+        // The stock two-pass encode_to_atmos_ddp template in DEE 5.2.1 reports
+        // measuring over 0–40 and encoding over 40–100 in the same stage counter.
+        private const double MeasurementEnd = 40;
+        private readonly object sync = new();
+        private bool encoding;
+        private double lastProgress = -1;
+
+        public void ReadLine(string line)
+        {
+            var match = StageLine.Match(line);
+            if (!match.Success || !double.TryParse(match.Groups[2].ValueSpan, CultureInfo.InvariantCulture, out double stage) ||
+                stage is < 0 or > 100) return;
+            bool encode = match.Groups[1].ValueSpan.SequenceEqual("encoding");
+            lock (sync)
+            {
+                if (encoding && !encode) return;
+                if (encode != encoding) { encoding = encode; lastProgress = -1; }
+                double percent = encode ? (stage - MeasurementEnd) / (100 - MeasurementEnd) * 100 : stage / MeasurementEnd * 100;
+                percent = Math.Clamp(percent, 0, 100);
+                if (percent <= lastProgress) return;
+                lastProgress = percent;
+                string detail = encode
+                    ? $"{Name} · {MediaProgress.AudioTime(duration * percent / 100)} / {MediaProgress.AudioTime(duration)} encoded"
+                    : Name;
+                progress(encode ? ProcessingStep.EncodeAudio : ProcessingStep.MeasureLoudness, percent, detail);
+            }
+        }
     }
 
     private static string[] DiagnosticLines(string output) => output

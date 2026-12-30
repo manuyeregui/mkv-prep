@@ -65,7 +65,8 @@ public static class ExperimentalEac3Encoder
     }
 
     internal static async Task EncodeAsync(Toolchain tools, string source, int streamIndex, AudioEncodingConfiguration config,
-        int bitrateKbps, string output, double? duration, List<string> log, Action<double>? progress, CancellationToken token)
+        int bitrateKbps, string output, double? duration, List<string> log, StepProgress? progress, CancellationToken token,
+        double start = 0)
     {
         string encoder = FindEncoder() ?? throw new InvalidOperationException("The experimental E-AC3 7.1 encoder is unavailable.");
         if (!config.IsExperimental || config.SampleRate != SampleRate || !Presets.TryGetValue(bitrateKbps, out var rates))
@@ -87,40 +88,37 @@ public static class ExperimentalEac3Encoder
         coreArgs.AddRange(["-filter_complex", coreFilter, "-map", "[a]", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             "-ar", "48000", "-c:a", "eac3", "-b:a", $"{rates.Core}k",
             "-avoid_negative_ts", "disabled", "-progress", "pipe:1", "-nostats", "-f", "matroska", core]);
-        await ProcessingService.RunCheckedAsync(tools.Ffmpeg, coreArgs, log, token, line => ReportProgress(line, duration, 0, .45, progress));
-        progress?.Invoke(.45);
+        progress?.Invoke(ProcessingStep.EncodeAudio, null, "5.1 core");
+        await ProcessingService.RunCheckedAsync(tools.Ffmpeg, coreArgs, log, token,
+            MediaProgress.Ffmpeg(progress, ProcessingStep.EncodeAudio, duration, start));
 
         var dependentArgs = InputArgs();
         dependentArgs.AddRange(["-map", $"0:{streamIndex}", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             "-af", DependentPan, "-ar", "48000", "-c:a", "eac3", "-b:a", $"{rates.Dependent}k",
             "-avoid_negative_ts", "disabled", "-progress", "pipe:1", "-nostats", "-f", "eac3", dependent]);
-        await ProcessingService.RunCheckedAsync(encoder, dependentArgs, log, token, line => ReportProgress(line, duration, .45, .45, progress));
-        progress?.Invoke(.90);
+        progress?.Invoke(ProcessingStep.EncodeSurround, null);
+        await ProcessingService.RunCheckedAsync(encoder, dependentArgs, log, token,
+            MediaProgress.Ffmpeg(progress, ProcessingStep.EncodeSurround, duration, start));
 
+        progress?.Invoke(ProcessingStep.CombineSurround, null);
         await ProcessingService.RunCheckedAsync(tools.Ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", core,
             "-map", "0:a:0", "-c:a", "copy", "-f", "eac3", coreRaw], log, token);
-        long frames = await Task.Run(() => InterleaveFrames(coreRaw, dependent, combined, rates, token), token);
-        progress?.Invoke(.95);
+        long frames = await Task.Run(() => InterleaveFrames(coreRaw, dependent, combined, rates, token, progress), token);
+        progress?.Invoke(ProcessingStep.WrapAudio, null, "Preparing timestamps");
         await ExportTimestampsAsync(tools, core, timestamps, frames, log, token);
-        await ProcessingService.RunCheckedAsync(tools.Mkvmerge, ["--ui-language", "en", "--output-charset", "UTF-8",
-            "--disable-lacing", "--timestamp-scale", "1000000", "-o", output, "--timestamps", $"0:{timestamps}", combined], log, token);
-        await CheckTimestampsAsync(tools, output, timestamps, frames, token);
+        await ProcessingService.RunCheckedAsync(tools.Mkvmerge, ["--ui-language", "en", "--output-charset", "UTF-8", "--gui-mode",
+            "--disable-lacing", "--timestamp-scale", "1000000", "-o", output, "--timestamps", $"0:{timestamps}", combined], log, token,
+            line => { if (MediaProgress.TryReadMuxPercent(line, out double percent)) progress?.Invoke(ProcessingStep.WrapAudio, percent); });
+        progress?.Invoke(ProcessingStep.VerifyAudioTiming, null);
+        await CheckTimestampsAsync(tools, output, timestamps, frames, token, progress);
         log.Add($"Experimental output checked: {frames} complete independent/dependent frame pairs and preserved core timing.");
-        progress?.Invoke(1);
-    }
-
-    private static void ReportProgress(string line, double? duration, double start, double span, Action<double>? progress)
-    {
-        if (progress is not null && duration is > 0 && line.StartsWith("out_time_us=", StringComparison.Ordinal) &&
-            long.TryParse(line.AsSpan("out_time_us=".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out long elapsed))
-            progress(start + span * Math.Clamp(elapsed / (duration.Value * 1_000_000), 0, 1));
     }
 
     // At 48 kHz, 1536 samples represent 32 ms. Each CBR frame is rate (kbps) * 4 bytes.
     // A dependent substream replaces the four surrounds in the 5.1-compatible independent core.
     // Byte-for-byte interleaving produces the same stream as md71's unmodified mux mode.
     private static long InterleaveFrames(string corePath, string dependentPath, string outputPath,
-        (int Core, int Dependent) rates, CancellationToken token)
+        (int Core, int Dependent) rates, CancellationToken token, StepProgress? progress)
     {
         using var core = new FileStream(corePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
         using var dependent = new FileStream(dependentPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
@@ -131,6 +129,7 @@ public static class ExperimentalEac3Encoder
 
         using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.SequentialScan);
         byte[] first = new byte[coreBytes], second = new byte[dependentBytes];
+        var interval = new ProgressInterval();
         for (long frame = 0; frame < frames; frame++)
         {
             token.ThrowIfCancellationRequested();
@@ -140,6 +139,7 @@ public static class ExperimentalEac3Encoder
             CheckFrame(second, 1);
             output.Write(first);
             output.Write(second);
+            if (progress is not null && interval.Ready()) progress(ProcessingStep.CombineSurround, 100d * (frame + 1) / frames);
         }
         return frames;
     }
@@ -179,16 +179,19 @@ public static class ExperimentalEac3Encoder
         if (shift != 0) log.Add($"Experimental timestamps shifted by {shift.ToString(CultureInfo.InvariantCulture)} ms to avoid negative Matroska timestamps; source start correction follows.");
     }
 
-    private static async Task CheckTimestampsAsync(Toolchain tools, string output, string timestamps, long expectedFrames, CancellationToken token)
+    private static async Task CheckTimestampsAsync(Toolchain tools, string output, string timestamps, long expectedFrames,
+        CancellationToken token, StepProgress? progress)
     {
         using var reader = new StreamReader(timestamps, Encoding.UTF8);
         _ = reader.ReadLine();
         long frames = 0;
+        var interval = new ProgressInterval();
         await ReadPacketTimestampsAsync(tools, output, milliseconds =>
         {
             if (!decimal.TryParse(reader.ReadLine(), NumberStyles.Float, CultureInfo.InvariantCulture, out decimal expected) || Math.Abs(milliseconds - expected) > 1m)
                 throw new InvalidDataException("The experimental 7.1 mux changed the core audio timestamps.");
             frames++;
+            if (progress is not null && interval.Ready()) progress(ProcessingStep.VerifyAudioTiming, 100d * frames / expectedFrames);
         }, token);
         if (frames != expectedFrames || reader.ReadLine() is not null)
             throw new InvalidDataException("The experimental 7.1 mux changed the number of audio packets.");

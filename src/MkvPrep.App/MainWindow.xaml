@@ -9,6 +9,9 @@
         <TaskbarItemInfo/>
     </Window.TaskbarItemInfo>
     <Window.Resources>
+        <ControlTemplate x:Key="HeaderTabs" TargetType="TabControl">
+            <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1"/>
+        </ControlTemplate>
         <local:TrackLabelConverter x:Key="TrackLabels"/>
         <local:BitrateMbpsConverter x:Key="BitrateMbps"/>
         <local:TrackSizeConverter x:Key="TrackSize"/>
@@ -75,12 +78,8 @@
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <ScrollViewer x:Name="ProjectStrip" Margin="0,0,12,0" VerticalAlignment="Top" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
                 <StackPanel Orientation="Horizontal" Height="39">
-                    <TabControl x:Name="ProjectTabs" SelectionChanged="ProjectChanged" AutomationProperties.Name="Multiplex projects">
-                        <TabControl.Template>
-                            <ControlTemplate TargetType="TabControl">
-                                <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1"/>
-                            </ControlTemplate>
-                        </TabControl.Template>
+                    <TabControl x:Name="ProjectTabs" SelectionChanged="ProjectChanged" AutomationProperties.Name="Multiplex projects"
+                                Template="{StaticResource HeaderTabs}">
                         <TabControl.ItemContainerStyle>
                             <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
                                 <Setter Property="Padding" Value="12,5,5,5"/>
@@ -104,6 +103,12 @@
                     </Button>
                 </StackPanel>
             </ScrollViewer>
+            <TabControl x:Name="QueueNavigation" Template="{StaticResource HeaderTabs}" Visibility="Collapsed"
+                        VerticalAlignment="Top" Height="39" AutomationProperties.Name="Job queue views"
+                        SelectedIndex="{Binding SelectedIndex, ElementName=GlobalQueueTabs, Mode=TwoWay}">
+                <TabItem Header="Job queue"/>
+                <TabItem Header="Log"/>
+            </TabControl>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Height="39" VerticalAlignment="Top">
                 <Button x:Name="QueueViewButton" Width="125" Content="Job queue" Style="{StaticResource Quiet}" Click="ToggleQueueView"/>
                 <Button Width="70" Content="Tools" Style="{StaticResource Quiet}" Click="ConfigureTools"/>
@@ -416,7 +421,15 @@
             </TabItem>
         </TabControl>
         <TabControl Grid.Row="1" Grid.RowSpan="2" x:Name="GlobalQueueTabs" Visibility="Collapsed">
-            <TabItem Header="Job queue">
+            <TabControl.Template>
+                <ControlTemplate TargetType="TabControl">
+                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1" CornerRadius="10">
+                        <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent" Margin="4"/>
+                    </Border>
+                </ControlTemplate>
+            </TabControl.Template>
+            <TabItem>
                 <Grid Margin="14">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
@@ -436,7 +449,7 @@
                     </DataGrid>
                 </Grid>
             </TabItem>
-            <TabItem Header="Log">
+            <TabItem>
                 <TextBox x:Name="LogBox" Margin="14" FontFamily="Consolas" FontSize="12" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" AcceptsReturn="True" VerticalContentAlignment="Top"/>
             </TabItem>
         </TabControl>
@@ -515,6 +528,7 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </DockPanel>
+                <TextBlock x:Name="ProgressContext" Foreground="{StaticResource Muted}" Visibility="Collapsed" Margin="0,0,0,4"/>
                 <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <TextBlock x:Name="StatusText" Text="" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
@@ -522,6 +536,32 @@
                     <TextBlock Grid.Column="2" x:Name="RemainingText" Text="Remaining: —" FontFamily="Consolas" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="12,0,0,0"/>
                 </Grid>
                 <ProgressBar x:Name="JobProgressBar" Height="6" Minimum="0" Maximum="100" Margin="0,9,0,0" Foreground="{StaticResource Accent}"/>
+                <Expander x:Name="AudioStepsPanel" Header="Audio steps" Foreground="{StaticResource Muted}"
+                          Margin="0,6,0,0" Visibility="Collapsed">
+                    <ItemsControl x:Name="AudioSteps" Margin="0,4,0,0">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,12,5" AutomationProperties.Name="{Binding AccessibleLabel}">
+                                    <Path x:Name="AudioCheck" Style="{StaticResource StatusIcon}" Data="{StaticResource CheckIcon}"
+                                          Fill="{StaticResource CompletedStep}" Visibility="Collapsed" Margin="0,0,4,0"/>
+                                    <TextBlock x:Name="AudioStepLabel" Text="{Binding Label}" Foreground="{StaticResource PendingStepText}"/>
+                                </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="Active">
+                                        <Setter TargetName="AudioStepLabel" Property="Foreground" Value="{StaticResource Accent}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="Done">
+                                        <Setter TargetName="AudioCheck" Property="Visibility" Value="Visible"/>
+                                        <Setter TargetName="AudioStepLabel" Property="Foreground" Value="{StaticResource CompletedStep}"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </Expander>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="16,0,0,0">
                 <Button x:Name="CancelButton" Content="Cancel job" Style="{StaticResource Danger}" IsEnabled="False" Click="CancelWork" Height="40"/>

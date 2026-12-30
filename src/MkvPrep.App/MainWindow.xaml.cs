@@ -359,7 +359,7 @@ public partial class MainWindow : Window
         if (!CommitTrackEdits()) return;
         CaptureCurrentProject();
         ProjectStrip.Visibility = SourceCard.Visibility = WorkspaceTabs.Visibility = EmptyProjects.Visibility = Visibility.Collapsed;
-        GlobalQueueTabs.Visibility = Visibility.Visible;
+        QueueNavigation.Visibility = GlobalQueueTabs.Visibility = Visibility.Visible;
         QueueViewButton.Content = "Back to projects";
         GlobalQueueTabs.SelectedIndex = 0;
         if (activeJob is not null) JobsGrid.SelectedItem = activeJob;
@@ -371,7 +371,7 @@ public partial class MainWindow : Window
         ProjectStrip.Visibility = Visibility.Visible;
         SourceCard.Visibility = WorkspaceTabs.Visibility = projects.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyProjects.Visibility = projects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        GlobalQueueTabs.Visibility = Visibility.Collapsed;
+        QueueNavigation.Visibility = GlobalQueueTabs.Visibility = Visibility.Collapsed;
         QueueViewButton.Content = "Job queue";
     }
 
@@ -508,7 +508,9 @@ public partial class MainWindow : Window
             TextWrapping = TextWrapping.Wrap
         };
         panel.Children.Add(status);
-        panel.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 6, Margin = new Thickness(0, 12, 0, 0) });
+        var bar = new ProgressBar { IsIndeterminate = true, Maximum = 100, Height = 6, Margin = new Thickness(0, 12, 0, 0) };
+        bar.SetResourceReference(ProgressBar.ForegroundProperty, "Accent");
+        panel.Children.Add(bar);
         var cancelButton = new Button
         {
             Content = "Cancel", IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0)
@@ -532,7 +534,15 @@ public partial class MainWindow : Window
         {
             try
             {
-                await AtmosMasterExporter.ExportAsync(tools, track.Source, destination, cancel.Token);
+                var progress = new Progress<ProcessingProgress>(value =>
+                {
+                    if (finished || cancel.IsCancellationRequested) return;
+                    bar.IsIndeterminate = value.Percent is null;
+                    bar.Value = value.Percent ?? 0;
+                    string detail = ProgressDetail(value);
+                    status.Text = value.Percent is double percent ? $"{Math.Floor(percent):0}% · {detail}" : detail;
+                });
+                await AtmosMasterExporter.ExportAsync(tools, track.Source, destination, cancel.Token, progress);
                 exported = true;
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
@@ -849,14 +859,17 @@ public partial class MainWindow : Window
             workCancellation = cancellation;
             activeJob = job;
             executionControl = new ProcessingExecutionControl(job.Plan.Verification);
+            var audioTracks = job.Plan.Tracks.Where(track => track.Include && track.Origin == TrackOrigin.DerivedAudio).ToArray();
             SetSteps(job.Plan);
+            AudioStepsPanel.IsExpanded = false;
             JobProgressBar.SetResourceReference(ProgressBar.ForegroundProperty, "Accent");
             JobProgressBar.SetResourceReference(ProgressBar.BackgroundProperty, "Raised");
             JobProgressBar.Value = 0;
+            JobProgressBar.IsIndeterminate = true;
             TaskbarItemInfo.ProgressValue = 0;
             TaskbarItemInfo.ProgressState = TaskbarItemProgressState.Indeterminate;
             elapsed.Restart(); stageTime.Restart(); lastProgress = null; ResetEta(); clock.Start();
-            ElapsedText.Text = "Elapsed: 00:00:00";
+            ElapsedText.Text = "Elapsed (job): 00:00:00";
             RemainingText.Text = "Remaining (stage): —";
             SetIdleStatus("Preparing", "Preparing job");
             job.State = "Preparing"; job.Detail = "";
@@ -865,11 +878,18 @@ public partial class MainWindow : Window
             var progress = new Progress<ProcessingProgress>(p =>
             {
                 if (!ReferenceEquals(workCancellation, cancellation)) return;
-                if (lastProgress?.Stage != p.Stage || lastProgress.EstimateRemaining != p.EstimateRemaining ||
-                    lastProgress.Percent is double previous && p.Percent is double next && next < previous)
-                { stageTime.Restart(); ResetEta(); }
-                if (p.EstimateRemaining && p.Percent is double percent && percent > 5 && percent < 100 &&
-                    stageTime.Elapsed.TotalSeconds > 3 && percent != etaPercent)
+                bool stepChanged = lastProgress?.Stage != p.Stage || lastProgress.Step != p.Step ||
+                    lastProgress.AudioTrackNumber != p.AudioTrackNumber;
+                if (stepChanged)
+                {
+                    stageTime.Restart(); ResetEta();
+                    ShowAudioSteps(p, audioTracks);
+                    ActivateStep(p.Stage);
+                }
+                else if (lastProgress?.Percent is double before && p.Percent is double after && after < before)
+                    p = p with { Percent = before };
+                if (p.EstimateRemaining && p.Percent is double percent && percent > 2 && percent < 100 &&
+                    stageTime.Elapsed.TotalSeconds > 3 && (etaPercent is null || percent > etaPercent))
                 {
                     etaPercent = percent;
                     etaMeasuredAt = stageTime.Elapsed;
@@ -877,8 +897,9 @@ public partial class MainWindow : Window
                         stageTime.Elapsed.TotalSeconds * (100 - percent) / percent));
                 }
                 else if (!p.EstimateRemaining || p.Percent is null or >= 100) ResetEta();
-                lastProgress = p; job.State = StageLabel(p.Stage); job.Detail = p.Message;
-                ActivateStep(p.Stage);
+                lastProgress = p;
+                job.State = StageLabel(p.Stage);
+                job.Detail = ProgressDetail(p);
                 JobProgressBar.IsIndeterminate = p.Percent is null;
                 JobProgressBar.Value = Math.Clamp(p.Percent ?? 0, 0, 100);
                 TaskbarItemInfo.ProgressValue = JobProgressBar.Value / 100;
@@ -928,6 +949,8 @@ public partial class MainWindow : Window
                 if (executionControl is not null) job.Plan = job.Plan with { Verification = executionControl.Verification };
                 executionControl = null; activeJob = null;
                 JobStagesPanel.Visibility = Visibility.Collapsed;
+                ProgressContext.Visibility = AudioStepsPanel.Visibility = Visibility.Collapsed;
+                AudioSteps.ItemsSource = null;
                 steps.Clear();
                 TaskbarItemInfo.ProgressState = TaskbarItemProgressState.None;
                 workCancellation = null; clock.Stop(); elapsed.Stop(); lastProgress = null; ResetEta();
@@ -935,7 +958,7 @@ public partial class MainWindow : Window
                 if (job.State == "Canceled") JobProgressBar.Value = 0;
                 else if (job.State == "Failed" && JobProgressBar.Value == 0) JobProgressBar.IsIndeterminate = false;
                 SetIdleStatus(job.State, job.Detail);
-                ElapsedText.Text = $"Elapsed: {FormatTime(elapsed.Elapsed)}";
+                ElapsedText.Text = $"Elapsed (job): {FormatTime(elapsed.Elapsed)}";
                 RemainingText.Text = "Remaining (stage): —";
                 AppendLog($"{job.State} · {elapsed.Elapsed:hh\\:mm\\:ss} · {job.Detail}"); SaveJobLog(job);
             }
@@ -982,6 +1005,28 @@ public partial class MainWindow : Window
     private void CompleteSteps(bool skipVerification)
     {
         foreach (var step in steps) step.State = skipVerification && step.IsVerification ? "Skipped" : "Done";
+    }
+
+    private void ShowAudioSteps(ProcessingProgress progress, IReadOnlyList<PlannedTrack> tracks)
+    {
+        int trackNumber = progress.AudioTrackNumber;
+        if (progress.Step is not { } current || trackNumber < 1 || trackNumber > tracks.Count)
+        {
+            ProgressContext.Visibility = AudioStepsPanel.Visibility = Visibility.Collapsed;
+            AudioSteps.ItemsSource = null;
+            return;
+        }
+        var phases = ProcessingSteps.ForAudio(tracks[trackNumber - 1]).ToList();
+        int active = phases.IndexOf(current);
+        ProgressContext.Text = $"Audio track {trackNumber} of {tracks.Count} · Step {active + 1} of {phases.Count}";
+        ProgressContext.Visibility = AudioStepsPanel.Visibility = Visibility.Visible;
+        AudioSteps.ItemsSource = phases.Select((phase, i) => new AudioStepRow(ProcessingSteps.Label(phase),
+            i < active ? "Done" : i == active ? "Active" : "Pending")).ToArray();
+    }
+
+    private sealed record AudioStepRow(string Label, string State)
+    {
+        public string AccessibleLabel => $"{Label}, {State}";
     }
 
     private void OpenVerificationMenu(object sender, RoutedEventArgs e)
@@ -1049,21 +1094,28 @@ public partial class MainWindow : Window
 
     private static string FormatTime(TimeSpan time) => $"{(int)time.TotalHours:00}:{time.Minutes:00}:{time.Seconds:00}";
 
+    private static string ProgressDetail(ProcessingProgress progress)
+    {
+        string detail = progress.Message.Trim().TrimEnd('.', '…');
+        if (progress.Step is not { } step) return detail;
+        string label = ProcessingSteps.Label(step);
+        return detail.Length == 0 ? label : $"{label} · {detail}";
+    }
+
     private void UpdateProgressText()
     {
-        ElapsedText.Text = $"Elapsed: {FormatTime(elapsed.Elapsed)}";
+        ElapsedText.Text = $"Elapsed (job): {FormatTime(elapsed.Elapsed)}";
         UpdateQueueButtons();
         if (lastProgress is not { } progress) return;
         string stage = StageLabel(progress.Stage);
-        string detail = progress.Message.Trim().TrimEnd('.', '…');
-        if (string.Equals(detail.TrimEnd('.', '…'), stage, StringComparison.OrdinalIgnoreCase) ||
-            progress.Stage == ProcessingStage.Multiplexing && detail is "Multiplexando." or "Multiplexando") detail = "";
+        string detail = ProgressDetail(progress);
         if (progress.Percent is double progressPercent)
-            detail = string.IsNullOrEmpty(detail) ? $"{progressPercent:0}%" : $"{progressPercent:0}% · {detail}";
+            detail = string.IsNullOrEmpty(detail) ? $"{Math.Floor(progressPercent):0}%" : $"{Math.Floor(progressPercent):0}% · {detail}";
         SetIdleStatus(stage, detail);
-        RemainingText.Text = etaAtProgress is TimeSpan estimate
-            ? $"Remaining (stage): ~{FormatTime(TimeSpan.FromSeconds(Math.Max(0, (estimate - (stageTime.Elapsed - etaMeasuredAt)).TotalSeconds)))}"
-            : "Remaining (stage): —";
+        string remaining = progress.Step is null ? "Remaining (stage)" : "Remaining (step)";
+        TimeSpan sinceMeasurement = stageTime.Elapsed - etaMeasuredAt;
+        RemainingText.Text = etaAtProgress is TimeSpan estimate && sinceMeasurement < estimate && sinceMeasurement < TimeSpan.FromSeconds(20)
+            ? $"{remaining}: ~{FormatTime(estimate - sinceMeasurement)}" : $"{remaining}: —";
     }
 
     private void CancelWork(object sender, RoutedEventArgs e)

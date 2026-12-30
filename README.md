@@ -79,7 +79,9 @@ Select a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**
 | **Quick (metadata only)** | Checks structure, expected tracks, codecs, and metadata after muxing. A direct copy gets a file-size check. |
 | **None (skip verification)** | Publishes the result after a successful mux or copy. |
 
-Use **Output → Verification** to set the mode for the next job. During a running job, the **Verifying** stage menu lets you switch modes while verification is still pending. Full can be unavailable if disk space is insufficient or a track cannot be matched reliably. The progress bar tracks the active stage, and the Windows taskbar shows progress too. The remaining time, when available, is for that stage.
+Use **Output → Verification** to set the mode for the next job. During a running job, the **Verifying** stage menu lets you switch modes while verification is still pending. Full can be unavailable if disk space is insufficient or a track cannot be matched reliably.
+
+The progress bar and Windows taskbar follow the current stage or step. **Audio steps** expands the checklist for the track being generated. For Atmos, the checklist separates timing, extraction, master preparation, loudness, encoding, and output checks. Estimated remaining time applies to the current step when measurement data is available.
 
 **Job queue** shows jobs from every project. Jobs run one at a time using the track plan captured at confirmation. Use **Review plan** to inspect a job, **Remove pending** to take an unstarted job out of the queue, and **Retry** followed by **Run pending** to rerun a failed or canceled job. **Cancel task** cancels the selected running job. You can also use **Cancel job** in the main window.
 

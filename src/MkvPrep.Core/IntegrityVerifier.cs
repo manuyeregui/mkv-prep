@@ -81,21 +81,22 @@ internal sealed class IntegrityVerifier(Toolchain tools)
         if (plan.Verification == VerificationMode.Quick)
         {
             log.Add("Quick check passed: track identities, codecs, available metadata, chapters, attachments and tags were checked. Compressed packet SHA-256 hashes and individual timestamps were not compared.");
-            progress?.Report(new(ProcessingStage.Validating, 100, "Quick check complete."));
+            progress?.Report(new(ProcessingStage.Validating, 100, "Quick check complete") { Step = ProcessingStep.InspectOutput });
             return;
         }
-        progress?.Report(new(ProcessingStage.Validating, 5, "Metadata checked. Reading source packets."));
+        progress?.Report(new(ProcessingStage.Validating, 0, "") { Step = ProcessingStep.ReadReferencePackets });
         var references = prepared.Select(p => p.Input).Concat(
             prepared.Where(p => p.Plan.Origin == TrackOrigin.DerivedAudio).Select(p => p.Plan.Source))
             .GroupBy(t => t.Path, StringComparer.OrdinalIgnoreCase).ToArray();
         var sourceRecords = new Dictionary<(string, int), PacketRecordSet>();
         try
         {
-            int fileNumber = 0;
+            int fileNumber = 0, referenceNumber = 0;
             var totalReferenceBytes = references.Sum(group => (double)new FileInfo(group.Key).Length);
             double previousReferenceBytes = 0;
             foreach (var group in references)
             {
+                referenceNumber++;
                 var records = new Dictionary<int, PacketRecordSet>();
                 foreach (var track in group)
                 {
@@ -110,8 +111,8 @@ internal sealed class IntegrityVerifier(Toolchain tools)
                 {
                     if (records.TryGetValue(packet.Index, out var item)) item.Append(packet);
                 }, fraction => progress?.Report(new(ProcessingStage.Validating,
-                    5 + (previousReferenceBytes + fraction * groupBytes) / Math.Max(1, totalReferenceBytes) * 45,
-                    "Reading reference packets.")), token);
+                    100 * (previousReferenceBytes + fraction * groupBytes) / Math.Max(1, totalReferenceBytes),
+                    $"File {referenceNumber} of {references.Length}") { Step = ProcessingStep.ReadReferencePackets }), token);
                 previousReferenceBytes += groupBytes;
                 foreach (var item in records.Values) item.FinishWriting();
             }
@@ -132,11 +133,13 @@ internal sealed class IntegrityVerifier(Toolchain tools)
             }
             try
             {
+                progress?.Report(new(ProcessingStage.Validating, 0, "") { Step = ProcessingStep.CompareOutputPackets });
                 await ScanPacketsAsync(result.Path, packet =>
                 {
                     if (outputRecords.TryGetValue(packet.Index, out var comparison))
                         comparison.Compare(packet);
-                }, fraction => progress?.Report(new(ProcessingStage.Validating, 50 + fraction * 49, "Comparing output packets.")), token);
+                }, fraction => progress?.Report(new(ProcessingStage.Validating, 100 * fraction, "")
+                { Step = ProcessingStep.CompareOutputPackets }), token);
                 foreach (var comparison in outputRecords.Values) comparison.Finish();
                 long inferredDurations = outputRecords.Values.Sum(comparison => comparison.InferredDurations);
                 if (inferredDurations > 0)
@@ -155,7 +158,7 @@ internal sealed class IntegrityVerifier(Toolchain tools)
             }
             log.Add($"Verified compressed packet SHA-256, count, order, flags, duration and timestamps for {prepared.Count} tracks.");
             log.Add("Compared available codec private data and track metadata. Checked chapters, attachments and tags against the plan.");
-            progress?.Report(new(ProcessingStage.Validating, 100, "Full integrity check passed."));
+            progress?.Report(new(ProcessingStage.Validating, 100, "Full integrity check passed") { Step = ProcessingStep.CompareOutputPackets });
         }
         finally
         {

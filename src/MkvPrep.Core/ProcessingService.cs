@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace MkvPrep.Core;
 
@@ -11,6 +10,8 @@ public enum VerificationMode { Full, Quick, None }
 public sealed record ProcessingProgress(ProcessingStage Stage, double? Percent, string Message)
 {
     public bool EstimateRemaining { get; init; } = true;
+    public ProcessingStep? Step { get; init; }
+    public int AudioTrackNumber { get; init; }
 }
 public sealed record ProcessingResult(string OutputPath, IReadOnlyList<string> Log, bool Verified = true, string? Warning = null, bool QuickCheck = false)
 {
@@ -106,20 +107,18 @@ public sealed class ProcessingService(Toolchain tools)
             {
                 var prepared = await PrepareAsync(plan, workDirectory, log, progress, cancellationToken);
                 var args = BuildMuxArgs(plan, prepared, provisional);
-                progress?.Report(new(ProcessingStage.Multiplexing, 0, "Writing selected tracks."));
+                progress?.Report(new(ProcessingStage.Multiplexing, null, "Writing selected tracks"));
                 await RunCheckedAsync(tools.Mkvmerge, args, log, cancellationToken, line =>
                 {
-                    var match = Regex.Match(line, @"(?:Progress: |#GUI#progress\s+)(\d+)%");
-                    if (match.Success)
-                        progress?.Report(new(ProcessingStage.Multiplexing,
-                            double.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture), "Writing selected tracks."));
+                    if (MediaProgress.TryReadMuxPercent(line, out double percent))
+                        progress?.Report(new(ProcessingStage.Multiplexing, percent, "Writing selected tracks"));
                 }, allowWarningExitCode: true);
                 if (!File.Exists(provisional) || new FileInfo(provisional).Length == 0)
                     throw new IOException("mkvmerge did not produce an output file.");
                 effectiveVerification = control?.LockVerification() ?? effectiveVerification;
                 if (effectiveVerification != VerificationMode.None)
                 {
-                    progress?.Report(new(ProcessingStage.Validating, 0, "Checking tracks and metadata."));
+                    progress?.Report(new(ProcessingStage.Validating, null, "") { Step = ProcessingStep.InspectOutput });
                     try
                     {
                         var result = await inspection.InspectAsync(provisional, cancellationToken);
@@ -220,7 +219,6 @@ public sealed class ProcessingService(Toolchain tools)
         var prepared = new List<PreparedTrack>();
         var externalInputs = new Dictionary<string, (int FileId, IReadOnlyList<TrackInfo> Tracks)>(StringComparer.OrdinalIgnoreCase);
         int fileId = 1;
-        int totalGeneratedAudio = plan.Tracks.Count(t => t.Include && t.Origin == TrackOrigin.DerivedAudio);
         int generatedAudio = 0;
         foreach (var track in plan.Tracks.Where(t => t.Include))
         {
@@ -265,25 +263,25 @@ public sealed class ProcessingService(Toolchain tools)
                 if (current is null || current.StreamIndex != track.Source.StreamIndex || current.Codec != track.Source.Codec || current.Uid != track.Source.Uid)
                     throw new InvalidDataException("The audio input changed after inspection. Import its file again.");
             }
-            string audioMessage = $"Generating {track.AudioCodec.ToUpperInvariant()} from track {track.GeneratedFromDisplayId ?? track.Source.MkvId}";
-            progress?.Report(new(ProcessingStage.PreparingAudio, generatedAudio * 100d / totalGeneratedAudio, audioMessage));
+            int audioTrackNumber = generatedAudio + 1;
+            void ReportAudio(ProcessingStep step, double? percent, string? detail = null) =>
+                progress?.Report(new(ProcessingStage.PreparingAudio, percent, detail ?? "")
+                { Step = step, AudioTrackNumber = audioTrackNumber });
+            var firstStep = ProcessingSteps.ForAudio(track)[0];
+            ReportAudio(firstStep, null, $"Source track {track.GeneratedFromDisplayId ?? track.Source.MkvId}");
             var layout = track.Source.ChannelLayout;
             var encoding = await CheckEncoderAsync(track, log, token);
+            double? duration = track.Source.TrackDurationSeconds ?? track.Source.DurationSeconds ?? plan.Source.Duration?.TotalSeconds;
             var mka = Path.Combine(workDirectory, $"audio-{fileId}.mka");
             if (encoding.IsJoc)
             {
                 await ExperimentalJocEncoder.EncodeAsync(tools, track.Source, encoding, track.AudioBitrateKbps, mka, log,
-                    (message, percent) => progress?.Report(new(ProcessingStage.PreparingAudio, percent, message)
-                    {
-                        EstimateRemaining = false
-                    }), token);
+                    ReportAudio, token);
             }
             else if (encoding.IsExperimental)
             {
                 await ExperimentalEac3Encoder.EncodeAsync(tools, track.Source.Path, track.Source.StreamIndex!.Value,
-                    encoding, track.AudioBitrateKbps, mka, track.Source.DurationSeconds ?? plan.Source.Duration?.TotalSeconds,
-                    log, fraction => progress?.Report(new(ProcessingStage.PreparingAudio,
-                        (generatedAudio + fraction) * 100d / totalGeneratedAudio, audioMessage + " (experimental 7.1)")), token);
+                    encoding, track.AudioBitrateKbps, mka, duration, log, ReportAudio, token, track.Source.StartSeconds ?? 0);
             }
             else
             {
@@ -299,17 +297,11 @@ public sealed class ProcessingService(Toolchain tools)
                     args.AddRange(new[] { "-ac", channels.ToString(CultureInfo.InvariantCulture) });
                 args.AddRange(new[] { "-progress", "pipe:1", "-nostats", "-f", "matroska", mka });
 
-                await RunCheckedAsync(tools.Ffmpeg, args, log, token, line =>
-                {
-                    if (line.StartsWith("out_time_us=", StringComparison.Ordinal) &&
-                        long.TryParse(line.AsSpan("out_time_us=".Length), out var elapsed) &&
-                        (track.Source.DurationSeconds ?? plan.Source.Duration?.TotalSeconds) is double duration && duration > 0)
-                        progress?.Report(new(ProcessingStage.PreparingAudio,
-                            (generatedAudio + Math.Clamp(elapsed / (duration * 1_000_000), 0, 1)) * 100d / totalGeneratedAudio,
-                            audioMessage));
-                });
+                await RunCheckedAsync(tools.Ffmpeg, args, log, token,
+                    MediaProgress.Ffmpeg(ReportAudio, ProcessingStep.EncodeAudio, duration, track.Source.StartSeconds ?? 0));
             }
 
+            ReportAudio(ProcessingStep.InspectAudio, null);
             var audio = await inspection.InspectAsync(mka, token);
             var generated = audio.Tracks.SingleOrDefault(t => t.Kind == TrackKind.Audio)
                 ?? throw new InvalidDataException("The generated audio track could not be inspected.");
@@ -334,8 +326,7 @@ public sealed class ProcessingService(Toolchain tools)
             log.Add($"Generated audio start correction: {correction:+0;-0;0} ms (encoder delay).");
             prepared.Add(new(track, generated, fileId++, checked(track.DelayMs + correction)));
             generatedAudio++;
-            progress?.Report(new(ProcessingStage.PreparingAudio, generatedAudio * 100d / totalGeneratedAudio,
-                $"Generated {generatedAudio} of {totalGeneratedAudio} audio tracks"));
+            ReportAudio(ProcessingStep.InspectAudio, 100);
         }
         return prepared;
     }
@@ -456,22 +447,25 @@ public sealed class ProcessingService(Toolchain tools)
             ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
         var buffer = new byte[1024 * 1024];
         long position = 0;
+        var interval = new ProgressInterval();
+        progress?.Report(new(ProcessingStage.Copying, 0, "Copying the source file"));
         int count;
         while ((count = await input.ReadAsync(buffer, token)) != 0)
         {
             hash?.AppendData(buffer, 0, count);
             await target.WriteAsync(buffer.AsMemory(0, count), token);
             position += count;
-            progress?.Report(new(ProcessingStage.Copying, 100d * position / input.Length, "Copying the source file."));
+            if (progress is not null && interval.Ready())
+                progress.Report(new(ProcessingStage.Copying, 100d * position / input.Length,
+                    $"{MediaProgress.ByteCount(position)} / {MediaProgress.ByteCount(input.Length)} copied"));
         }
         await target.FlushAsync(token);
         verification = control?.LockVerification() ?? verification;
         if (target.Length != input.Length) throw new InvalidDataException("The copied file size differs from the source.");
         if (verification == VerificationMode.None) return verification;
-        progress?.Report(new(ProcessingStage.Validating, 0, verification == VerificationMode.Full ? "Checking SHA-256 of the copy." : "Checking the copied file size."));
         if (verification == VerificationMode.Quick)
         {
-            progress?.Report(new(ProcessingStage.Validating, 100, "File size matches."));
+            progress?.Report(new(ProcessingStage.Validating, 100, "File size matches") { Step = ProcessingStep.CheckCopySize });
             return verification;
         }
         byte[] expectedHash;
@@ -479,24 +473,34 @@ public sealed class ProcessingService(Toolchain tools)
         {
             // A job started with None can still opt into Full before the copy finishes.
             input.Position = 0;
-            progress?.Report(new(ProcessingStage.Validating, null, "Reading the source for SHA-256 verification."));
-            expectedHash = await SHA256.HashDataAsync(input, token);
+            expectedHash = await HashCopyStreamAsync(input, buffer, ProcessingStep.HashSource, progress, token);
         }
         else expectedHash = hash.GetHashAndReset();
         await target.DisposeAsync();
         await using var copied = new FileStream(output, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
-        using var outputHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        position = 0;
-        while ((count = await copied.ReadAsync(buffer, token)) != 0)
-        {
-            outputHash.AppendData(buffer, 0, count);
-            position += count;
-            progress?.Report(new(ProcessingStage.Validating, 100d * position / copied.Length, "Checking SHA-256 of the copy."));
-        }
-        var actualHash = outputHash.GetHashAndReset();
+        var actualHash = await HashCopyStreamAsync(copied, buffer, ProcessingStep.HashCopy, progress, token);
         if (!CryptographicOperations.FixedTimeEquals(expectedHash, actualHash))
             throw new InvalidDataException("The copy does not match the original file.");
-        progress?.Report(new(ProcessingStage.Validating, 100, "SHA-256 matches."));
+        progress?.Report(new(ProcessingStage.Validating, 100, "SHA-256 matches") { Step = ProcessingStep.HashCopy });
         return verification;
+    }
+
+    private static async Task<byte[]> HashCopyStreamAsync(FileStream stream, byte[] buffer, ProcessingStep step,
+        IProgress<ProcessingProgress>? progress, CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        long position = 0;
+        int count;
+        var interval = new ProgressInterval();
+        progress?.Report(new(ProcessingStage.Validating, 0, "") { Step = step });
+        while ((count = await stream.ReadAsync(buffer, token)) != 0)
+        {
+            hash.AppendData(buffer, 0, count);
+            position += count;
+            if (progress is not null && interval.Ready())
+                progress.Report(new(ProcessingStage.Validating, 100d * position / stream.Length,
+                    $"{MediaProgress.ByteCount(position)} / {MediaProgress.ByteCount(stream.Length)} read") { Step = step });
+        }
+        return hash.GetHashAndReset();
     }
 }

@@ -45,7 +45,7 @@ public static class ExperimentalJocEncoder
 
     internal static async Task EncodeAsync(Toolchain tools, TrackInfo source, AudioEncodingConfiguration configuration,
         int bitrate, string output, List<string> log,
-        Action<string, double?> progress, CancellationToken token)
+        StepProgress progress, CancellationToken token)
     {
         var dolbyJob = configuration.UsesDolbyEncodingEngine
             ? DolbyEncodingEngine.PrepareJob(tools.DolbyEncodingEnginePath, bitrate) : null;
@@ -57,28 +57,28 @@ public static class ExperimentalJocEncoder
         string stem = Path.Combine(Path.GetDirectoryName(output)!, Path.GetFileNameWithoutExtension(output));
         string truehd = stem + ".thd", master = stem + "-master", raw = stem + ".ec3";
         if (dolbyJob is null) log.Add(Warning);
-        progress("Checking TrueHD timestamps for Atmos conversion.", null);
-        var input = await ScanTimelineAsync(tools, source.Path, index.ToString(CultureInfo.InvariantCulture), 40d / SampleRate, token);
+        progress(ProcessingStep.CheckSourceTiming, null);
+        var input = await ScanTimelineAsync(tools, source.Path, index.ToString(CultureInfo.InvariantCulture), 40d / SampleRate, token,
+            (percent, detail) => progress(ProcessingStep.CheckSourceTiming, percent, detail));
         if (input.Start < -.001)
             throw new InvalidDataException("Atmos conversion requires a TrueHD stream with a nonnegative start timestamp.");
 
-        progress("Extracting the selected TrueHD track.", null);
-        await ExtractTrueHdAsync(tools, source.Path, index, truehd, log, token);
+        progress(ProcessingStep.ExtractTrueHd, null);
+        await ExtractTrueHdAsync(tools, source.Path, index, truehd, log, token, progress, input.Duration);
 
         long originalSamples;
+        progress(ProcessingStep.PrepareAtmosMaster, null, dolbyJob is null ? "ADM" : "DAMF");
+        void ReportMaster(double? percent, string detail) => progress(ProcessingStep.PrepareAtmosMaster, percent, detail);
         if (dolbyJob is not null)
         {
-            progress("Exporting audio objects and positions to a DAMF master.", null);
-            originalSamples = await AtmosMasterExporter.WriteMasterAsync(decoder, truehd, master, input.Duration, log, token);
-            progress("Encoding E-AC3 Atmos with Dolby Encoding Engine.", null);
-            await DolbyEncodingEngine.EncodeAsync(dolbyJob, master + ".atmos", raw, log, token);
+            originalSamples = await AtmosMasterExporter.WriteMasterAsync(decoder, truehd, master, input.Duration, log, token, ReportMaster);
+            await DolbyEncodingEngine.EncodeAsync(dolbyJob, master + ".atmos", raw, originalSamples / (double)SampleRate, log, progress, token);
         }
         else
         {
-            progress("Exporting audio objects and positions to an ADM master.", null);
             string adm = master + ".wav";
             using var extraction = await RunReportAsync(decoder, ["decode", truehd, "--format", "adm", "-o", master,
-                "--warp-mode", "normal", "--adm-interpolation", "real", "--json"], log, token);
+                "--warp-mode", "normal", "--adm-interpolation", "real", "--json"], log, token, ReportMaster);
             var objects = Member(extraction.RootElement, "object_output");
             var sets = Member(objects, "sets");
             if (sets.ValueKind != JsonValueKind.Array || sets.GetArrayLength() != 1 || Count(objects, "metadata_events") <= 0 || !File.Exists(adm))
@@ -94,8 +94,9 @@ public static class ExperimentalJocEncoder
             await EncodeWithJocForgeAsync(decoder, adm, raw, originalSamples, log, progress, token);
         }
 
-        progress("Checking JOC and object metadata with an independent decoder.", null);
-        using var verification = await RunReportAsync(decoder, ["verify", raw, "--json"], log, token);
+        progress(ProcessingStep.VerifyAtmos, null);
+        using var verification = await RunReportAsync(decoder, ["verify", raw, "--json"], log, token,
+            (percent, detail) => progress(ProcessingStep.VerifyAtmos, percent, detail));
         var report = verification.RootElement;
         var joc = Member(report, "joc");
         var emdf = Member(report, "emdf");
@@ -109,10 +110,13 @@ public static class ExperimentalJocEncoder
             throw new InvalidDataException("The encode did not pass JOC, object metadata or duration checks. No fallback track was created.");
 
         int offsetMs = checked((int)Math.Round(Math.Max(0, input.Start) * 1000));
-        progress("Checking the E-AC3 Atmos track timeline.", null);
-        await ProcessingService.RunCheckedAsync(tools.Mkvmerge, ["--ui-language", "en", "--output-charset", "UTF-8", "--disable-lacing",
-            "--timestamp-scale", "1000000", "-o", output, "--sync", $"0:{offsetMs.ToString(CultureInfo.InvariantCulture)}", raw], log, token);
-        var wrapped = await ScanTimelineAsync(tools, output, "a:0", (double)FrameSamples / SampleRate, token);
+        progress(ProcessingStep.WrapAudio, null);
+        await ProcessingService.RunCheckedAsync(tools.Mkvmerge, ["--ui-language", "en", "--output-charset", "UTF-8", "--gui-mode", "--disable-lacing",
+            "--timestamp-scale", "1000000", "-o", output, "--sync", $"0:{offsetMs.ToString(CultureInfo.InvariantCulture)}", raw], log, token,
+            line => { if (MediaProgress.TryReadMuxPercent(line, out double percent)) progress(ProcessingStep.WrapAudio, percent); });
+        progress(ProcessingStep.VerifyAudioTiming, null);
+        var wrapped = await ScanTimelineAsync(tools, output, "a:0", (double)FrameSamples / SampleRate, token,
+            (percent, detail) => progress(ProcessingStep.VerifyAudioTiming, percent, detail));
         if (Math.Abs(wrapped.Start - input.Start) > .002 || wrapped.Packets != frames ||
             Math.Abs(wrapped.Duration - input.Duration) > DurationTolerance)
             throw new InvalidDataException("The generated JOC track did not preserve the source timeline during muxing.");
@@ -120,30 +124,32 @@ public static class ExperimentalJocEncoder
     }
 
     private static async Task EncodeWithJocForgeAsync(string decoder, string adm, string raw, long originalSamples, List<string> log,
-        Action<string, double?> progress, CancellationToken token)
+        StepProgress progress, CancellationToken token)
     {
-        progress("Preparing the experimental E-AC3 Atmos encoder.", null);
+        progress(ProcessingStep.MeasureLoudness, null, "JOCForge");
         long published = 0, totalUnits = 0;
+        var interval = new ProgressInterval();
         await ProcessingService.RunCheckedAsync(EncoderBeside(decoder), ["encode", adm, raw, "--joc-layout", "idx3",
             "--data-rate", Bitrate.ToString(CultureInfo.InvariantCulture)], log, token, onError: line =>
         {
             if (line.StartsWith("Waiting for a matching loudness measurement", StringComparison.Ordinal))
-                progress("Waiting for the E-AC3 Atmos loudness analysis.", null);
+                progress(ProcessingStep.MeasureLoudness, null, "Waiting for the existing analysis");
             else if (line.StartsWith("Starting full-file Meter prepass", StringComparison.Ordinal))
-                progress("Measuring loudness before E-AC3 Atmos encoding.", null);
+                progress(ProcessingStep.MeasureLoudness, null);
             else if (TryReadMeterUnits(line, out var measured, out var meterTotal))
-                progress("Measuring loudness before E-AC3 Atmos encoding.", 100d * measured / meterTotal);
+                progress(ProcessingStep.MeasureLoudness, 100d * measured / meterTotal);
             else if (line.StartsWith("programme measurement ready:", StringComparison.Ordinal))
-                progress("Starting the experimental E-AC3 Atmos encode.", null);
+                progress(ProcessingStep.EncodeAudio, null, "JOCForge");
             else if (TryReadPublishedUnits(line, out var done, out var total) &&
                 done > published && (totalUnits == 0 || total == totalUnits))
             {
                 published = done;
                 totalUnits = total;
+                if (done != total && !interval.Ready()) return;
                 double seconds = Math.Min(done * (double)FrameSamples, originalSamples) / SampleRate;
                 double duration = originalSamples / (double)SampleRate;
-                string action = done == total ? "Finalizing E-AC3 Atmos" : "Encoding E-AC3 Atmos";
-                progress($"{action} · {FormatAudioTime(seconds)} / {FormatAudioTime(duration)} of audio encoded", 100d * done / total);
+                progress(ProcessingStep.EncodeAudio, 100d * done / total,
+                    $"JOCForge · {MediaProgress.AudioTime(seconds)} / {MediaProgress.AudioTime(duration)} encoded");
             }
         }, environment: new Dictionary<string, string>
         {
@@ -184,24 +190,63 @@ public static class ExperimentalJocEncoder
             done >= 0 && total > 0 && total >= done;
     }
 
-    private static string FormatAudioTime(double seconds)
-    {
-        var duration = TimeSpan.FromSeconds(seconds);
-        return $"{(int)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}";
-    }
-
-    internal static Task ExtractTrueHdAsync(Toolchain tools, string path, int index, string output, List<string> log, CancellationToken token) =>
+    internal static Task ExtractTrueHdAsync(Toolchain tools, string path, int index, string output, List<string> log, CancellationToken token,
+        StepProgress? progress = null, double? duration = null) =>
         ProcessingService.RunCheckedAsync(tools.Ffmpeg, ["-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-n",
-            "-i", path, "-map", $"0:{index.ToString(CultureInfo.InvariantCulture)}", "-c:a", "copy", "-f", "truehd", output], log, token);
+            "-i", path, "-map", $"0:{index.ToString(CultureInfo.InvariantCulture)}", "-c:a", "copy",
+            "-progress", "pipe:1", "-nostats", "-f", "truehd", output], log, token,
+            MediaProgress.Ffmpeg(progress, ProcessingStep.ExtractTrueHd, duration));
 
-    internal static async Task<JsonDocument> RunReportAsync(string executable, string[] args, List<string> log, CancellationToken token)
+    internal static async Task<JsonDocument> RunReportAsync(string executable, string[] args, List<string> log, CancellationToken token,
+        Action<double?, string>? progress = null)
     {
+        string? events = progress is null ? null : args[1] + ".events.jsonl";
+        if (events is not null) args = [..args, "--events", events];
         log.Add(Path.GetFileName(executable) + " " + string.Join(' ', args.Select(arg => JsonSerializer.Serialize(arg))));
-        var result = await ProcessRunner.RunAsync(executable, args, token);
+        var run = ProcessRunner.RunAsync(executable, args, token);
+        if (events is not null && progress is not null)
+            await ReadCodecProgressAsync(events, run, progress);
+        var result = await run;
         if (!string.IsNullOrWhiteSpace(result.StandardError)) log.Add(result.StandardError.Trim());
         if (result.ExitCode != 0) throw new InvalidDataException($"{Path.GetFileName(executable)} could not process this object stream: {result.StandardError.Trim()}");
         try { return JsonDocument.Parse(result.StandardOutput); }
         catch (JsonException exception) { throw new InvalidDataException("The object audio decoder did not return a readable report.", exception); }
+    }
+
+    private static async Task ReadCodecProgressAsync(string path, Task run, Action<double?, string> report)
+    {
+        StreamReader? reader = null;
+        string partial = "";
+        long previous = -1;
+        try
+        {
+            do
+            {
+                await Task.WhenAny(run, Task.Delay(500));
+                if (!File.Exists(path)) continue;
+                reader ??= new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous));
+                string chunk = partial + await reader.ReadToEndAsync();
+                int end = chunk.LastIndexOf('\n');
+                if (end < 0) { partial = chunk; continue; }
+                partial = chunk[(end + 1)..];
+                foreach (string line in chunk[..end].Split('\n'))
+                {
+                    using var entry = JsonDocument.Parse(line);
+                    if (Member(entry.RootElement, "type") is not { ValueKind: JsonValueKind.String } kind ||
+                        kind.GetString() != "progress") continue;
+                    long bytes = Count(entry.RootElement, "bytes"), total = Count(entry.RootElement, "total");
+                    if (bytes <= previous) continue;
+                    previous = bytes;
+                    report(total > 0 ? Math.Clamp(100d * bytes / total, 0, 100) : null,
+                        total > 0 ? $"{MediaProgress.ByteCount(bytes)} / {MediaProgress.ByteCount(total)} read" : $"{MediaProgress.ByteCount(bytes)} read");
+                }
+            } while (!run.IsCompleted);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (JsonException) { }
+        finally { reader?.Dispose(); }
     }
 
     internal static JsonElement Member(JsonElement element, string name) =>
@@ -211,12 +256,14 @@ public static class ExperimentalJocEncoder
         value.TryGetInt64(out long count) ? count : -1;
 
     internal static async Task<PacketTimeline> ScanTimelineAsync(Toolchain tools, string path, string stream,
-        double nominalDuration, CancellationToken token)
+        double nominalDuration, CancellationToken token, Action<double?, string>? progress = null)
     {
         double start = 0, previous = 0, duration = 0;
         long packets = 0;
+        long length = new FileInfo(path).Length, position = 0;
+        var interval = new ProgressInterval();
         var result = await ProcessRunner.RunAsync(tools.Ffprobe, ["-v", "error", "-select_streams", stream,
-            "-show_entries", "packet=pts_time,duration_time", "-of", "compact=p=0:nk=0", path], token, onOutput: line =>
+            "-show_entries", "packet=pts_time,duration_time,pos", "-of", "compact=p=0:nk=0", path], token, onOutput: line =>
         {
             if (string.IsNullOrWhiteSpace(line)) return;
             var fields = line.Split('|');
@@ -229,6 +276,13 @@ public static class ExperimentalJocEncoder
             duration = double.IsFinite(packetDuration) && packetDuration > 0 ? packetDuration : nominalDuration;
             previous = pts;
             packets++;
+            if (progress is not null && interval.Ready())
+            {
+                double offset = PacketSeconds(fields, "pos=");
+                if (offset is >= 0 and < long.MaxValue) position = Math.Max(position, (long)offset);
+                progress(position > 0 && length > 0 ? Math.Clamp(100d * position / length, 0, 100) : null,
+                    $"{MediaProgress.AudioTime(Math.Max(0, pts - start))} checked");
+            }
         }, captureOutput: false);
         if (result.ExitCode != 0 || packets == 0) throw new InvalidDataException("Could not verify the audio packet timeline. " + result.StandardError);
         return new(start, previous + duration, packets);
