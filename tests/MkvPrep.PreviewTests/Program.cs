@@ -315,11 +315,12 @@ internal static class Program
     private static void CheckAudioOptions(PlannedTrack track, Toolchain tools)
     {
         var dialog = new AudioWindow(track, tools) { ShowInTaskbar = false };
-        var panel = ((StackPanel)((ScrollViewer)dialog.Content).Content).Children.OfType<StackPanel>().Single();
+        var (form, actions) = AudioLayout(dialog);
+        var panel = form.Children.OfType<StackPanel>().Single();
         var boxes = panel.Children.OfType<ComboBox>().ToArray();
         var codecs = boxes.Single(box => AutomationProperties.GetName(box) == "Output codec");
         var bitrate = boxes.Single(box => AutomationProperties.GetName(box) == "Output bitrate (kbps)");
-        var apply = panel.Children.OfType<StackPanel>().SelectMany(row => row.Children.OfType<Button>()).Single(button => button.Content as string == "Apply");
+        var apply = actions.Children.OfType<Button>().Single(button => button.Content as string == "Apply");
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         int step = 0, ticks = 0;
         Exception? failure = null;
@@ -362,17 +363,39 @@ internal static class Program
     private static void CheckAudioSourcePicker(PlannedTrack[] tracks, Toolchain tools)
     {
         PlannedTrack NewTrack(PlannedTrack source) => PlannedTrack.Derived(source.Source);
-        var empty = new AudioWindow(tracks, null, NewTrack, tools);
-        var panel = (StackPanel)((ScrollViewer)empty.Content).Content;
+        var empty = new AudioWindow(tracks, null, NewTrack, tools) { ShowInTaskbar = false, ShowActivated = false };
+        empty.Show();
+        empty.UpdateLayout();
+        var (panel, actions) = AudioLayout(empty);
         var picker = panel.Children.OfType<Grid>().Single().Children.OfType<ComboBox>().Single();
         Assert(picker.SelectedIndex == -1 && empty.GeneratedTrack is null, "el selector queda vacío sin una pista de audio seleccionada");
+        var editor = (StackPanel)panel.Children.OfType<ContentControl>().Single().Content;
+        var fields = editor.Children.OfType<ComboBox>().ToArray();
+        Assert(fields.Length == 4 && fields.All(field => field.IsVisible && !field.IsEnabled) &&
+            actions.Children.OfType<Button>().Any(button => button.Content as string == "Apply" && button.IsVisible && !button.IsEnabled),
+            "el formulario entero se muestra desactivado antes de elegir una pista");
+        double height = empty.ActualHeight, top = empty.Top;
+        double footerTop = actions.TranslatePoint(new Point(), empty).Y;
         picker.SelectedIndex = 1;
+        empty.UpdateLayout();
         Assert(ReferenceEquals(empty.SelectedSource, tracks[1]) && empty.GeneratedTrack?.Source == tracks[1].Source,
             "el selector cambia el origen de la pista que se va a generar");
+        var (_, nextActions) = AudioLayout(empty);
+        Assert(Math.Abs(empty.ActualHeight - height) < 1 && Math.Abs(empty.Top - top) < 1 &&
+            Math.Abs(nextActions.TranslatePoint(new Point(), empty).Y - footerTop) < 1,
+            "elegir la pista mantiene el alto, la posición y los botones del diálogo");
         empty.Close();
         var preselected = new AudioWindow(tracks, tracks[0], NewTrack, tools);
         Assert(ReferenceEquals(preselected.SelectedSource, tracks[0]), "el diálogo preselecciona la pista de origen indicada");
         preselected.Close();
+    }
+
+    private static (StackPanel Form, StackPanel Actions) AudioLayout(AudioWindow dialog)
+    {
+        var layout = (DockPanel)dialog.Content;
+        var form = (StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
+        var actions = (StackPanel)((ContentControl)layout.Children[0]).Content;
+        return (form, actions);
     }
 
     private static void Assert(bool condition, string label)

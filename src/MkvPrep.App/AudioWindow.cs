@@ -22,6 +22,11 @@ public sealed class AudioWindow : Window
             (string.IsNullOrWhiteSpace(Track.Name) ? Track.SourceFileName : Track.Name);
     }
 
+    private readonly ContentControl editorActions = new()
+    {
+        Margin = new Thickness(24, 0, 24, 24), HorizontalContentAlignment = HorizontalAlignment.Stretch
+    };
+
     public PlannedTrack? SelectedSource { get; private set; }
     public PlannedTrack? GeneratedTrack { get; private set; }
 
@@ -29,6 +34,8 @@ public sealed class AudioWindow : Window
         Func<PlannedTrack, PlannedTrack> createTrack, Toolchain tools)
     {
         var panel = CreateWindow("Generate audio track");
+        SizeToContent = SizeToContent.Manual;
+        Height = Math.Min(650, MaxHeight);
         var choices = sources.Select(track => new SourceChoice(track)).ToArray();
         var source = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(SourceChoice.Label) };
         AutomationProperties.SetName(source, "Source track");
@@ -48,8 +55,7 @@ public sealed class AudioWindow : Window
             SelectedSource = (source.SelectedItem as SourceChoice)?.Track;
             GeneratedTrack = SelectedSource is { } original ? createTrack(original) : null;
             placeholder.Visibility = SelectedSource is null ? Visibility.Visible : Visibility.Collapsed;
-            editor.Content = GeneratedTrack is { } generated ? CreateEditor(generated, tools) :
-                new Button { Content = "Cancel", IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right };
+            editor.Content = CreateEditor(GeneratedTrack, tools);
         }
         source.SelectedIndex = Array.FindIndex(choices, choice => ReferenceEquals(choice.Track, selected));
         source.SelectionChanged += (_, _) => ShowSourceEditor();
@@ -69,18 +75,24 @@ public sealed class AudioWindow : Window
         MaxHeight = SystemParameters.WorkArea.Height - 24;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var panel = new StackPanel { Margin = new Thickness(24) };
+        var panel = new StackPanel { Margin = new Thickness(24, 24, 24, 0) };
         panel.Children.Add(new TextBlock { Text = title, FontSize = 24, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
-        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var layout = new DockPanel();
+        DockPanel.SetDock(editorActions, Dock.Bottom);
+        layout.Children.Add(editorActions);
+        layout.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Content = layout;
         return panel;
     }
 
-    private StackPanel CreateEditor(PlannedTrack track, Toolchain tools)
+    private StackPanel CreateEditor(PlannedTrack? track, Toolchain tools)
     {
         var panel = new StackPanel();
         var details = new StackPanel();
-        string sourceBitrate = track.Source.Bitrate is long bitrateValue ? $" · {bitrateValue / 1000:N0} kbps" : "";
-        details.Children.Add(new TextBlock { Text = $"{track.Source.CodecLabel} · {track.Source.Channels?.ToString() ?? "?"} channels · {track.Source.Language}{sourceBitrate}", FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        string sourceBitrate = track?.Source.Bitrate is long bitrateValue ? $" · {bitrateValue / 1000:N0} kbps" : "";
+        string sourceDetails = track is null ? "—" :
+            $"{track.Source.CodecLabel} · {track.Source.Channels?.ToString() ?? "?"} channels · {track.Source.Language}{sourceBitrate}";
+        details.Children.Add(new TextBlock { Text = sourceDetails, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         var explanation = new TextBlock { Text = "The generated track is encoded separately. The source audio track is preserved by default. Conventional encoding does not retain Atmos objects.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
         explanation.SetResourceReference(ForegroundProperty, "Muted");
         details.Children.Add(explanation);
@@ -117,15 +129,16 @@ public sealed class AudioWindow : Window
         };
         TextSearch.SetTextPath(bitrate, nameof(BitrateChoice.Label));
         var options = new List<ChannelChoice> { new("Preserve channels and layout", null) };
-        if (track.Source.Channels >= 1) options.Add(new("Mono (1 channel)", 1));
-        if (track.Source.Channels >= 2) options.Add(new("Stereo (2 channels)", 2));
-        if (track.Source.Channels >= 6) options.Add(new("5.1 (6 channels)", 6));
-        if (track.Source.Channels >= 8) options.Add(new("7.1 (8 channels)", 8));
+        if (track?.Source.Channels >= 1) options.Add(new("Mono (1 channel)", 1));
+        if (track?.Source.Channels >= 2) options.Add(new("Stereo (2 channels)", 2));
+        if (track?.Source.Channels >= 6) options.Add(new("5.1 (6 channels)", 6));
+        if (track?.Source.Channels >= 8) options.Add(new("7.1 (8 channels)", 8));
         var channels = new ComboBox
         {
+            IsEnabled = false,
             ItemsSource = options,
             ItemTemplate = CreateExperimentalChoiceTemplate(),
-            SelectedItem = options.FirstOrDefault(c => c.Channels == track.AudioChannels) ?? options[0]
+            SelectedItem = track is null ? null : options.FirstOrDefault(c => c.Channels == track.AudioChannels) ?? options[0]
         };
         TextSearch.SetTextPath(channels, nameof(ChannelChoice.Label));
         AddField(panel, "Output codec", codec);
@@ -148,13 +161,17 @@ public sealed class AudioWindow : Window
         experimentalWarning.SetResourceReference(ForegroundProperty, "ExperimentalText");
         panel.Children.Add(experimentalWarning);
         AddField(panel, "Output bitrate (kbps)", bitrate);
-        var status = new TextBlock { Text = "Checking audio encoders…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -4, 0, 8) };
+        var status = new TextBlock { Text = track is null ? "" : "Checking audio encoders…", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, -4, 0, 8) };
         status.SetResourceReference(ForegroundProperty, "Muted");
         panel.Children.Add(status);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
         actions.Children.Add(new Button { Content = "Cancel", IsCancel = true });
         var save = new Button { Content = "Apply", IsDefault = true, IsEnabled = false };
         save.SetResourceReference(StyleProperty, "Primary");
+        actions.Children.Add(save);
+        editorActions.Content = actions;
+        if (track is null) return panel;
+
         var encoders = new Dictionary<string, AudioEncoderCapabilities>();
         var cache = new Dictionary<(AudioEncodingConfiguration Config, int Preferred), IReadOnlyList<int>>();
         var lifetime = new CancellationTokenSource();
@@ -188,13 +205,14 @@ public sealed class AudioWindow : Window
             string? diagnostic = joc ? AudioEncodingOptions.JocEncoderError(DolbyEncodingEngine.Codec, tools) : null;
             encoderHint.Text = diagnostic ?? "";
             encoderHint.Visibility = diagnostic is null ? Visibility.Collapsed : Visibility.Visible;
-            if (joc && channels.IsEnabled)
+            if (joc)
             {
-                ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
+                if (channels.IsEnabled)
+                    ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
                 channels.ItemsSource = new[] { jocCarrier };
                 channels.SelectedItem = jocCarrier;
             }
-            else if (!joc)
+            else
             {
                 if (channels.IsEnabled)
                     ordinaryChannels = channels.SelectedItem as ChannelChoice ?? options[0];
@@ -362,7 +380,6 @@ public sealed class AudioWindow : Window
             track.AudioChannels = choice.Channels;
             DialogResult = true;
         };
-        actions.Children.Add(save); panel.Children.Add(actions);
         return panel;
     }
 

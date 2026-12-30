@@ -55,21 +55,21 @@ Standard options include AC3, E-AC3, AAC, Opus, MP3, and lossless FLAC, dependin
 | Encoder | Setup | Bitrates |
 | --- | --- | --- |
 | Dolby Encoding Engine (DEE) | Install DEE, place `oadec.exe` in the experimental tools folder, and select `dee.exe` under **Tools → Dolby Encoding Engine (optional)**. MKV Prep uses the installation's `xml_templates/encode_to_atmos_ddp/atmos_mezz_encode_to_atmos_ddp_ec3.xml` template. | 384, 448, 576, 640, 768, or 1024 kbps. **768 kbps** is recommended. |
-| JOCForge | Install `oadec.exe` and `jocforge.exe` in the experimental tools folder. This option is marked **Experimental**. | 1024 kbps. |
+| [JOCForge](https://github.com/chyinan/JOCForge) | Install `oadec.exe` and `jocforge.exe` in the experimental tools folder. This option is marked **Experimental**. | 1024 kbps. |
 
-With DEE, MKV Prep uses oadec to write a temporary Dolby Atmos Master Format (DAMF) master and passes its `.atmos` file straight to DEE. DEE handles its own license checks when it runs. If an encoder is unavailable, the audio dialog shows what is missing. [Dolby Encoding Engine](https://professional.dolby.com/product/media-processing-and-delivery/dee--dolby-encoding-engine/) · [Atmos tool setup](tools/experimental-joc/THIRD-PARTY.txt)
+With DEE, MKV Prep uses [oadec](https://github.com/blast1see/oadec) to write a temporary Dolby Atmos Master Format (DAMF) master and passes its `.atmos` file straight to DEE. DEE handles its own license checks when it runs. If an encoder is unavailable, the audio dialog shows what is missing. [Dolby Encoding Engine](https://professional.dolby.com/product/media-processing-and-delivery/dee--dolby-encoding-engine/) · [Atmos tool setup](tools/experimental-joc/THIRD-PARTY.txt)
 
-JOCForge uses a temporary Audio Definition Model (ADM) master and produces a 5.1 carrier with Joint Object Coding (JOC) spatial data. It reports separate progress for loudness measurement and encoding. Recognition of the Atmos objects depends on the playback device, which may play the 5.1 audio alone.
+[JOCForge](https://github.com/chyinan/JOCForge) uses a temporary Audio Definition Model (ADM) master and produces a 5.1 carrier with Joint Object Coding (JOC) spatial data. It reports separate progress for loudness measurement and encoding. Recognition of the Atmos objects depends on the playback device, which may play the 5.1 audio alone.
 
 MKV Prep checks the encoded JOC frames, object metadata, and timing before multiplexing, even when final MKV verification is off. Source timing discontinuities can stop the conversion. Uncompressed masters for full-length films can use tens of gigabytes of temporary space on the output volume. Keep the TrueHD source track included if you want both versions.
 
 ### Experimental E-AC3 7.1
 
-For a source with eight channels in the standard 7.1 layout, choose **E-AC3** and preserve the source channels and layout. With the optional md71 encoder installed, this enables experimental 7.1 output at 48 kHz and 640, 768, 1024, or 1536 kbps. This is channel-based 7.1 audio. Check playback and channel mapping on your device. [7.1 tool setup](tools/experimental-eac3/THIRD-PARTY.txt)
+For a source with eight channels in the standard 7.1 layout, choose **E-AC3** and preserve the source channels and layout. With the optional [md71](https://github.com/HG3112/md71) encoder installed, this enables experimental 7.1 output at 48 kHz and 640, 768, 1024, or 1536 kbps. This is channel-based 7.1 audio. Check playback and channel mapping on your device. [7.1 tool setup](tools/experimental-eac3/THIRD-PARTY.txt)
 
 ### Export an Atmos master
 
-Right-click a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**, and pick a parent folder. With oadec installed, MKV Prep creates a new folder containing the `.atmos`, `.atmos.metadata`, and `.atmos.audio` files. Keep the three files together and open the `.atmos` file in a DAMF-capable encoder. Use **Import file…** to bring the encoded audio back into your project. The exported master starts at zero. Check sync and set **Delay (ms)** if the source track had an offset or the encoder introduced a delay. [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder)
+Right-click a **48 kHz TrueHD Atmos** source track, choose **Export Atmos master…**, and pick a parent folder. With [oadec](https://github.com/blast1see/oadec) installed, MKV Prep creates a new folder containing the `.atmos`, `.atmos.metadata`, and `.atmos.audio` files. Keep the three files together and open the `.atmos` file in a DAMF-capable encoder. Use **Import file…** to bring the encoded audio back into your project. The exported master starts at zero. Check sync and set **Delay (ms)** if the source track had an offset or the encoder introduced a delay. [Dolby Media Encoder](https://professionalsupport.dolby.com/s/dolby-media-encoder)
 
 ## Export a track
 
