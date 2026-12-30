@@ -12,6 +12,9 @@
         <ControlTemplate x:Key="HeaderTabs" TargetType="TabControl">
             <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="1"/>
         </ControlTemplate>
+        <Style x:Key="HeaderTabItem" TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="Height" Value="39"/>
+        </Style>
         <local:TrackLabelConverter x:Key="TrackLabels"/>
         <local:BitrateMbpsConverter x:Key="BitrateMbps"/>
         <local:TrackSizeConverter x:Key="TrackSize"/>
@@ -81,7 +84,7 @@
                     <TabControl x:Name="ProjectTabs" SelectionChanged="ProjectChanged" AutomationProperties.Name="Multiplex projects"
                                 Template="{StaticResource HeaderTabs}">
                         <TabControl.ItemContainerStyle>
-                            <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+                            <Style TargetType="TabItem" BasedOn="{StaticResource HeaderTabItem}">
                                 <Setter Property="Padding" Value="12,5,5,5"/>
                             </Style>
                         </TabControl.ItemContainerStyle>
@@ -105,6 +108,7 @@
             </ScrollViewer>
             <TabControl x:Name="QueueNavigation" Template="{StaticResource HeaderTabs}" Visibility="Collapsed"
                         VerticalAlignment="Top" Height="39" AutomationProperties.Name="Job queue views"
+                        ItemContainerStyle="{StaticResource HeaderTabItem}"
                         SelectedIndex="{Binding SelectedIndex, ElementName=GlobalQueueTabs, Mode=TwoWay}">
                 <TabItem Header="Job queue"/>
                 <TabItem Header="Log"/>
